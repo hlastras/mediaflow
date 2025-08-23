@@ -1,0 +1,982 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MediaFlow – UI Mock</title>
+  <style>
+    /* =============================
+       Design tokens (neutral theme)
+       ============================= */
+    :root {
+      --bg: #0f1115;           /* app background */
+      --panel: #151922;        /* panels / cards */
+      --panel-2: #1b2130;      /* alt panel */
+      --text: #e6e9ef;         /* primary text */
+      --muted: #9aa3b2;        /* secondary text */
+      --border: #283046;       /* borders */
+      --accent: #6aa3ff;       /* interactive accent */
+      --accent-2: #58d3a0;     /* success/positive */
+      --warn: #f0b84d;         /* warning */
+      --danger: #ff6b6b;       /* danger */
+      --disabled: #5a6272;     /* disabled */
+      --shadow: 0 10px 30px rgba(0,0,0,.35);
+      --radius: 14px;
+      --radius-sm: 10px;
+      --pad: 16px;
+    }
+
+    /* Global reset & base */
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      color: var(--text);
+      background: radial-gradient(1200px 800px at 20% -10%, #192032 0%, var(--bg) 50%); 
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; }
+    input, select { font: inherit; color: var(--text); }
+
+    /* Layout: header + sidebar + content + footer */
+    .app {
+      display: grid;
+      grid-template-columns: 260px 1fr;
+      grid-template-rows: 56px 1fr 64px; /* header, main, footer */
+      grid-template-areas:
+        "sidebar header"
+        "sidebar main"
+        "sidebar footer";
+      min-height: 100vh;
+    }
+
+    header.app-header {
+      grid-area: header;
+      display: flex; align-items: center; justify-content: space-between;
+      background: linear-gradient(180deg, #151b28 0%, #121722 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 0 16px 0 12px;
+      position: sticky; top: 0; z-index: 5;
+    }
+
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+    }
+    .logo {
+      width: 28px; height: 28px; border-radius: 8px;
+      background: linear-gradient(135deg, #6aa3ff, #58d3a0);
+      box-shadow: 0 6px 20px rgba(88, 211, 160, .35);
+    }
+    .title { font-weight: 600; letter-spacing: .2px; }
+    .subtle { color: var(--muted); font-weight: 500; }
+
+    .header-actions { display: flex; align-items: center; gap: 10px; }
+    .icon-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 36px; height: 36px; border-radius: 10px;
+      background: var(--panel); border: 1px solid var(--border);
+      cursor: pointer; transition: transform .12s ease, background .2s ease, border-color .2s ease;
+    }
+    .icon-btn:hover { transform: translateY(-1px); border-color: #344061; }
+
+    /* Sidebar */
+    aside.sidebar {
+      grid-area: sidebar;
+      background: linear-gradient(180deg, #111623 0%, #0f131d 100%);
+      border-right: 1px solid var(--border);
+      padding: 14px 10px 12px 12px;
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    }
+    .sidebar .app-name { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; padding: 8px; }
+    .sidebar .pipeline {
+      display: grid; gap: 8px; margin-top: 8px;
+    }
+    .step {
+      display: grid; grid-template-columns: 32px 1fr; align-items: center; gap: 10px;
+      padding: 10px; border-radius: var(--radius-sm);
+      background: var(--panel); border: 1px solid var(--border);
+      cursor: pointer; transition: background .15s ease, border-color .15s ease, transform .08s ease;
+    }
+    .step:hover { border-color: #32405e; }
+    .step.active { outline: 2px solid var(--accent); background: #182033; }
+    .step .icon {
+      width: 28px; height: 28px; border-radius: 8px; background: #1d2536;
+      display: grid; place-items: center; color: #9db7ff; font-size: 16px;
+    }
+    /* Sidebar step titles: allow full line, no ellipsis; badges hidden */
+    .step > div:nth-child(2) { min-width: 0; }
+    .step > div:nth-child(2) > div:first-child {
+      white-space: normal; overflow: visible; text-overflow: clip; font-size: 15px; line-height: 1.25;
+    }
+    .step .meta { color: var(--muted); font-size: 12px; white-space: normal; }
+    .status {
+      display: none; /* Hide sidebar badges to gain space */
+    }
+    .status.done { color: #b7f7da; border-color: #2d5e4b; background: #13231d; }
+    .status.locked { color: #c2c6d0; opacity: .6; }
+
+    .sidebar .reset {
+      margin-top: 16px; padding: 10px; width: 100%; border-radius: 10px;
+      background: #151c2a; border: 1px solid var(--border); color: var(--muted);
+      cursor: pointer;
+    }
+
+    /* Main content */
+    main {
+      grid-area: main;
+      padding: 20px; overflow-y: auto;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border); border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+
+    .section { padding: 18px; }
+    .section + .section { border-top: 1px solid var(--border); }
+
+    /* Top mode toggle (URL vs Upload) */
+    .mode-toggle {
+      display: grid; grid-auto-flow: column; gap: 10px; width: max-content; margin: 4px auto 16px;
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; padding: 6px;
+    }
+    .mode-btn {
+      padding: 8px 16px; border-radius: 999px; border: 1px solid transparent; cursor: pointer; color: var(--muted);
+      background: transparent;
+    }
+    .mode-btn.active { color: var(--text); background: #0e1320; border-color: #2a3550; }
+
+    /* URL input row */
+    .row { display: grid; gap: 10px; }
+    .row.inline {
+      grid-template-columns: 1fr auto; align-items: center;
+    }
+    .input {
+      background: #0f1522; border: 1px solid var(--border); color: var(--text);
+      padding: 12px 14px; border-radius: 10px; width: 100%; outline: none;
+    }
+    .input:focus { border-color: #3a4b72; box-shadow: 0 0 0 3px rgba(90, 120, 200, .15); }
+
+    .btn {
+      padding: 12px 16px; border-radius: 12px; border: 1px solid var(--border);
+      background: #0f1522; color: var(--text); cursor: pointer; transition: transform .08s ease, border-color .12s ease, background .12s ease;
+    }
+    .btn:hover { transform: translateY(-1px); border-color: #3a4b72; }
+    .btn.primary { background: linear-gradient(180deg, #2a7bff, #1f5cd6); border-color: #2c61d4; }
+    .btn.primary:disabled, .btn:disabled { opacity: .6; cursor: not-allowed; }
+    .btn.success { background: linear-gradient(180deg, #2aa876, #1d7d59); border-color: #2a8b6d; }
+    .btn.warn { background: linear-gradient(180deg, #f0b84d, #d79a22); color: #111; border-color: #e2a438; }
+    .btn.ghost { background: transparent; }
+
+    /* Upload drop zone: stack elements with consistent spacing */
+    #modeUpload #dropZone {
+      display: flex; flex-direction: column; align-items: center; gap: 14px;
+      text-align: center;
+    }
+    #modeUpload #dropZone .btn { display: inline-block; }
+
+    .help { color: var(--muted); font-size: 14px; }
+
+    /* Spinner / inline alert */
+    .spinner { width: 16px; height: 16px; border: 2px solid #3a4b72; border-top-color: transparent; border-radius: 50%; display: inline-block; animation: spin .9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .alert { background: #25181c; border: 1px solid #4a2028; color: #f7a7b1; padding: 10px 12px; border-radius: 8px; }
+
+    /* Toggle audio/video for results table */
+    .segmented {
+      display: inline-grid; grid-auto-flow: column; gap: 8px; padding: 6px; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    .segmented button { padding: 6px 12px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; }
+    .segmented button.active { color: var(--text); background: #0f1522; border-color: #32405e; }
+
+    /* Formats table */
+    .table-wrap { margin-top: 12px; border-radius: var(--radius); border: 1px solid var(--border); overflow: hidden; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    thead th { background: #111724; color: #cfd6e6; text-align: left; padding: 10px; position: sticky; top: 0; z-index: 1; }
+    tbody td { padding: 10px; border-top: 1px solid #1e2536; color: #d5d8e1; }
+    tbody tr:nth-child(2n) td { background: #12192a; }
+    tbody tr:hover td { background: #101628; }
+    .td-radio { width: 80px; }
+    .muted { color: var(--muted); }
+
+    /* Footer with global progress + action area */
+    footer.app-footer {
+      grid-area: footer; display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+      background: linear-gradient(180deg, #101523 0%, #0d1120 100%);
+      border-top: 1px solid var(--border);
+    }
+    .progress-area { flex: 1; display: grid; gap: 6px; }
+    .progress-bar { height: 10px; background: #0c1220; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; display: none; }
+    .progress-bar .fill { height: 100%; width: 0%; background: linear-gradient(90deg, #1e5fe9, #58d3a0); transition: width .2s ease; }
+    .progress-label { font-size: 12px; color: var(--muted); display: none; }
+
+    .footer-actions { display: flex; gap: 8px; }
+
+    /* Step 2 (Trim) specific */
+    .player-shell { display: grid; gap: 12px; }
+    .player-box {
+      height: 320px; border-radius: var(--radius); border: 1px solid var(--border); background: repeating-linear-gradient(45deg, #12192a, #12192a 12px, #131a2d 12px, #131a2d 24px);
+      display: grid; place-items: center; color: var(--muted); position: relative; overflow: hidden;
+    }
+    .player-box .big-play { font-size: 42px; opacity: .25; }
+
+    .timeline {
+      height: 16px; border-radius: 999px; background: #0e1422; border: 1px solid var(--border);
+      position: relative; overflow: hidden; margin-top: 6px;
+    }
+    .tl-segment { position: absolute; top: 0; bottom: 0; background: rgba(88,211,160,.18); border-left: 2px solid #58d3a0; border-right: 2px solid #ff6b6b; }
+    .handle { position: absolute; top: -4px; width: 10px; height: 24px; border-radius: 2px; background: #22304f; border: 1px solid #35507e; cursor: ew-resize; }
+    .handle.start { background: #163d32; border-color: #2a6f5b; }
+    .handle.end { background: #4a1f1f; border-color: #8a3a3a; }
+
+    .controls {
+      display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; align-items: center;
+    }
+    .control-block { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: grid; gap: 6px; }
+    .control-flex { display: flex; gap: 8px; align-items: center; }
+    .time-input { width: 130px; }
+
+    /* Tooltip (simple) */
+    [data-tooltip] { position: relative; }
+    [data-tooltip]:hover::after {
+      content: attr(data-tooltip);
+      position: absolute; bottom: calc(100% + 8px); right: 0; max-width: 260px;
+      background: #0f1320; color: #cfd6e6; border: 1px solid #323c58; border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: nowrap;
+      box-shadow: var(--shadow);
+    }
+
+    /* Responsive: collapse sidebar */
+    .burger { display: none; }
+    @media (max-width: 960px) {
+      .app {
+        grid-template-columns: 1fr;
+        grid-template-areas:
+          "header"
+          "main"
+          "footer";
+      }
+      aside.sidebar { position: fixed; inset: 56px 0 auto 0; height: calc(100vh - 56px); transform: translateX(-100%); transition: transform .2s ease; z-index: 12; }
+      aside.sidebar.open { transform: translateX(0); }
+      .burger { display: inline-flex; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- Sidebar / Pipeline nav -->
+    <aside class="sidebar" id="sidebar">
+      <div class="app-name">
+        <div class="logo"></div>
+        <div>
+          <div style="font-weight:700;">MediaFlow</div>
+          <div class="muted" style="font-size:12px;">Multimedia</div>
+        </div>
+      </div>
+
+      <div class="pipeline">
+        <div class="step active" data-step="1" id="stepNav1">
+          <div class="icon">🔗</div>
+          <div>
+            <div>1. Descargar / Subir</div>
+            <div class="meta">Entrada de medio</div>
+          </div>
+          <div class="status" id="status1">Actual</div>
+        </div>
+        <div class="step" data-step="2" id="stepNav2">
+          <div class="icon">✂️</div>
+          <div>
+            <div>2. Cortar</div>
+            <div class="meta">Trim del medio</div>
+          </div>
+          <div class="status locked" id="status2">Pendiente</div>
+        </div>
+        <div class="step" data-step="3" id="stepNav3">
+          <div class="icon">🔤</div>
+          <div>
+            <div>3. Subtitular</div>
+            <div class="meta">(soon)</div>
+          </div>
+          <div class="status locked">Próximamente</div>
+        </div>
+      </div>
+
+      <button class="reset" id="resetBtn">Reiniciar Pipeline</button>
+    </aside>
+
+    <!-- Header -->
+    <header class="app-header">
+      <div class="brand">
+        <button class="icon-btn burger" id="burgerBtn" aria-label="Abrir menú">☰</button>
+        <div class="logo"></div>
+        <div>
+          <div class="title" id="screenTitle">Selección de Media</div>
+          <div class="subtle" style="font-size:12px;">Paso 1 de 2</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button class="icon-btn" id="helpBtn" data-tooltip="Consejos rápidos: 1) Pega una URL o sube archivo. 2) Elije formato. 3) Descarga o continúa a Cortar.">?</button>
+      </div>
+    </header>
+
+    <!-- Main content -->
+    <main>
+      <!-- Step 1: URL / Upload selection, results table, actions -->
+      <section id="screen1" class="card" aria-labelledby="screen1Title">
+        <div class="section">
+          <div class="mode-toggle" role="tablist" aria-label="Modo de entrada">
+            <button class="mode-btn active" id="modeUrlBtn" role="tab" aria-selected="true">Descargar desde URL</button>
+            <button class="mode-btn" id="modeUploadBtn" role="tab" aria-selected="false">Subir Archivo Local</button>
+          </div>
+
+          <!-- Mode: URL -->
+          <div id="modeUrl" class="mode">
+            <div class="row inline">
+              <input id="urlInput" class="input" placeholder="Pega enlace de YouTube, Twitter, Instagram, Vimeo…" />
+              <button class="btn primary" id="processBtn">Procesar</button>
+            </div>
+            <div id="urlHelp" class="help" style="margin-top:8px;">Usamos un backend (p. ej., yt-dlp) para obtener formatos. Esta demo simula los resultados.</div>
+
+            <div id="processState" style="display:none; margin-top:12px;" class="help"><span class="spinner"></span> Analizando formatos…</div>
+            <div id="processError" style="display:none; margin-top:12px;" class="alert">URL no válida. Revisa e inténtalo de nuevo.</div>
+
+            <div id="resultsArea" style="display:none; margin-top:14px;">
+              <div class="segmented" role="tablist" aria-label="Filtrar resultados">
+                <button class="active" id="filterAll">Todo</button>
+                <button id="filterVideo">Video</button>
+                <button id="filterAudio">Audio</button>
+              </div>
+
+              <div class="table-wrap" role="region" aria-label="Formatos disponibles">
+                <table id="formatsTable">
+                  <thead>
+                    <tr>
+                      <th class="td-radio">Elegir</th>
+                      <th>Tipo</th>
+                      <th>Resolución</th>
+                      <th>Filesize</th>
+                      <th>TBR</th>
+                      <th>Proto</th>
+                      <th>Codec</th>
+                      <th>VBR</th>
+                      <th>ABR</th>
+                      <th>ASR</th>
+                      <th>Info</th>
+                    </tr>
+                  </thead>
+                  <tbody id="formatsBody">
+                    <!-- Rows injected by JS (mock dataset) -->
+                  </tbody>
+                </table>
+              </div>
+
+              <div style="display:flex; align-items:center; gap: 12px; margin-top: 12px;">
+                <label for="outputFormat" class="muted">Formato de Salida</label>
+                <select id="outputFormat" class="input" style="max-width: 220px;">
+                  <option value="none">Ninguno (original)</option>
+                  <option value="mp4">MP4</option>
+                  <option value="mp3">MP3</option>
+                  <option value="wav">WAV</option>
+                  <option value="mkv">MKV</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode: Upload -->
+          <div id="modeUpload" class="mode" style="display:none;">
+            <div id="dropZone" class="card" style="border-style:dashed; border-width:2px; padding: 24px; text-align:center; background:#101624;">
+              <div style="font-size:15px; color: var(--muted);">Arrastra y suelta un archivo aquí</div>
+              <div style="margin:8px 0; color:#7aa2ff;">o</div>
+              <label class="btn" for="fileInput">Seleccionar Archivo</label>
+              <input id="fileInput" type="file" accept="video/*,audio/*" style="display:none;" />
+            </div>
+            <div id="uploadInfo" style="display:none; margin-top:10px;">
+              <div class="help">Archivo cargado: <span id="fileName"></span></div>
+              <div class="player-box" style="height:160px; margin-top:10px;">
+                <div class="big-play">Vista previa</div>
+              </div>
+              <div style="display:flex; align-items:center; gap: 12px; margin-top: 12px;">
+                <label for="outputFormat2" class="muted">Formato de Salida</label>
+                <select id="outputFormat2" class="input" style="max-width: 220px;">
+                  <option value="none">Ninguno (original)</option>
+                  <option value="mp4">MP4</option>
+                  <option value="mp3">MP3</option>
+                  <option value="wav">WAV</option>
+                  <option value="mkv">MKV</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Footer actions of screen 1 (inside card for layout clarity) -->
+        <div class="section" style="display:flex; gap:8px; justify-content:flex-end;">
+          <button class="btn success" id="downloadBtn">Descargar</button>
+          <button class="btn primary" id="goTrimBtn">Cortar</button>
+          <button class="btn" id="subsSoonBtn" disabled data-tooltip="Próximamente">Añadir Subtítulos (soon)</button>
+        </div>
+      </section>
+
+      <!-- Step 2: Trim screen -->
+      <section id="screen2" class="card" aria-labelledby="screen2Title" style="display:none;">
+        <div class="section">
+          <div class="player-shell">
+            <div class="player-box" id="playerBox">
+              <div class="big-play">Player (demo)</div>
+            </div>
+            <div class="timeline" id="timeline">
+              <div class="tl-segment" id="segment" style="left: 8%; right: 24%;"></div>
+              <div class="handle start" id="handleStart" style="left: 8%;"></div>
+              <div class="handle end" id="handleEnd" style="right: 24%;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="section controls">
+          <div class="control-block">
+            <div class="control-flex">
+              <button class="btn" id="playBtn">Play / Pausa</button>
+            </div>
+            <div class="muted" style="font-size:12px;">Barra superior indica el segmento</div>
+          </div>
+
+          <div class="control-block">
+            <div class="control-flex">
+              <button class="btn" id="markStartBtn">Corte Inicial</button>
+              <input class="input time-input" id="startTime" value="00:10:000" />
+            </div>
+            <div class="muted" style="font-size:12px;">Formato mm:ss:ms</div>
+          </div>
+
+          <div class="control-block">
+            <div class="control-flex">
+              <button class="btn" id="markEndBtn">Corte Final</button>
+              <input class="input time-input" id="endTime" value="00:40:000" />
+            </div>
+            <div class="muted" style="font-size:12px;">Edita manualmente para ajustar</div>
+          </div>
+
+          <div class="control-block">
+            <div class="control-flex">
+              <button class="btn" id="playSegmentBtn">Reproducir Corte</button>
+            </div>
+            <div class="muted" style="font-size:12px;">Simulación: resaltado avanza entre marcas</div>
+          </div>
+
+          <div class="control-block" style="grid-column: span 2;">
+            <div class="help">Atajos: <code>Espacio</code> Play/Pausa, <code>I</code> Corte Inicial, <code>O</code> Corte Final</div>
+          </div>
+        </div>
+
+        <div class="section" style="display:flex; justify-content:space-between; align-items:center;">
+          <button class="btn ghost" id="backToStep1">← Volver</button>
+          <div style="display:flex; gap:8px;">
+            <button class="btn success" id="trimAndDownloadBtn">Cortar y Descargar</button>
+            <button class="btn" disabled data-tooltip="Próximamente">Cortar y Subtitular (soon)</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer (global progress) -->
+    <footer class="app-footer">
+      <div class="progress-area">
+        <div class="progress-label" id="progressLabel">Procesando…</div>
+        <div class="progress-bar" id="progressBar"><div class="fill" id="progressFill"></div></div>
+      </div>
+      <div class="footer-actions">
+        <!-- reserved for future global actions -->
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    // ================================
+    // Minimal state management (UI-only)
+    // ================================
+    const state = {
+      mode: 'url',           // 'url' | 'upload'
+      filter: 'all',         // 'all' | 'video' | 'audio'
+      processed: false,      // URL processed to show table
+      mediaReady: false,     // something selected or uploaded to allow Step 2
+      step: 1,               // 1 or 2
+    };
+
+    // Element refs
+    const sidebar = document.getElementById('sidebar');
+    const burgerBtn = document.getElementById('burgerBtn');
+    const screenTitle = document.getElementById('screenTitle');
+
+    const stepNav1 = document.getElementById('stepNav1');
+    const stepNav2 = document.getElementById('stepNav2');
+
+    const status1 = document.getElementById('status1');
+    const status2 = document.getElementById('status2');
+
+    const screen1 = document.getElementById('screen1');
+    const screen2 = document.getElementById('screen2');
+
+    const modeUrlBtn = document.getElementById('modeUrlBtn');
+    const modeUploadBtn = document.getElementById('modeUploadBtn');
+    const modeUrl = document.getElementById('modeUrl');
+    const modeUpload = document.getElementById('modeUpload');
+
+    const processBtn = document.getElementById('processBtn');
+    const urlInput = document.getElementById('urlInput');
+    const processState = document.getElementById('processState');
+    const processError = document.getElementById('processError');
+    const resultsArea = document.getElementById('resultsArea');
+
+    const filterAll = document.getElementById('filterAll');
+    const filterVideo = document.getElementById('filterVideo');
+    const filterAudio = document.getElementById('filterAudio');
+    const formatsBody = document.getElementById('formatsBody');
+
+    const outputFormat = document.getElementById('outputFormat');
+    const outputFormat2 = document.getElementById('outputFormat2');
+
+    const downloadBtn = document.getElementById('downloadBtn');
+    const goTrimBtn = document.getElementById('goTrimBtn');
+    const subsSoonBtn = document.getElementById('subsSoonBtn');
+
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const uploadInfo = document.getElementById('uploadInfo');
+    const fileNameEl = document.getElementById('fileName');
+
+    const progressLabel = document.getElementById('progressLabel');
+    const progressBar = document.getElementById('progressBar');
+    const progressFill = document.getElementById('progressFill');
+
+    const backToStep1 = document.getElementById('backToStep1');
+    const trimAndDownloadBtn = document.getElementById('trimAndDownloadBtn');
+
+    const timeline = document.getElementById('timeline');
+    const handleStart = document.getElementById('handleStart');
+    const handleEnd = document.getElementById('handleEnd');
+    const segment = document.getElementById('segment');
+
+    const startTime = document.getElementById('startTime');
+    const endTime = document.getElementById('endTime');
+    const markStartBtn = document.getElementById('markStartBtn');
+    const markEndBtn = document.getElementById('markEndBtn');
+    const playBtn = document.getElementById('playBtn');
+    const playSegmentBtn = document.getElementById('playSegmentBtn');
+
+    const resetBtn = document.getElementById('resetBtn');
+
+    // Mock dataset (short, enough to show filtering & radio groups)
+    // NOTE: Only UI simulation; IDs and fields are illustrative
+    const MOCK_FORMATS = [
+      { id: '251', type: 'audio', resolution: 'audio only', filesize: '185 KiB', tbr: '124k', proto: 'https', codec: 'opus', vbr: '-', abr: '124k', asr: '48k', info: 'medium, webm_dash' },
+      { id: '140', type: 'audio', resolution: 'audio only', filesize: '196 KiB', tbr: '130k', proto: 'https', codec: 'mp4a.40.2', vbr: '-', abr: '130k', asr: '44k', info: 'medium, m4a_dash' },
+      { id: '160', type: 'video', resolution: '144x256@30', filesize: '163 KiB', tbr: '109k', proto: 'https', codec: 'avc1.4d400c', vbr: '109k', abr: '-', asr: '-', info: '144p, mp4_dash' },
+      { id: '242', type: 'video', resolution: '240x426@30', filesize: '163 KiB', tbr: '109k', proto: 'https', codec: 'vp9', vbr: '109k', abr: '-', asr: '-', info: '240p, webm_dash' },
+      { id: '134', type: 'video', resolution: '360x640@30', filesize: '771 KiB', tbr: '516k', proto: 'https', codec: 'avc1.4d401e', vbr: '516k', abr: '-', asr: '-', info: '360p, mp4_dash' },
+      { id: '251-drc', type: 'audio', resolution: 'audio only', filesize: '189 KiB', tbr: '126k', proto: 'https', codec: 'opus', vbr: '-', abr: '126k', asr: '48k', info: 'medium, DRC, webm_dash' }
+    ];
+
+    // Render table rows
+    function renderFormats() {
+      formatsBody.innerHTML = '';
+      const filter = state.filter;
+      for (const f of MOCK_FORMATS) {
+        if (filter !== 'all' && f.type !== filter) continue;
+        const tr = document.createElement('tr');
+        tr.dataset.type = f.type;
+        tr.innerHTML = `
+          <td class="td-radio">
+            <label style="display:flex; gap:8px; align-items:center;">
+              <input type="radio" name="${f.type === 'video' ? 'videoOption' : 'audioOption'}" value="${f.id}" />
+              <span class="muted">${f.id}</span>
+            </label>
+          </td>
+          <td>${f.type}</td>
+          <td>${f.resolution}</td>
+          <td>${f.filesize}</td>
+          <td>${f.tbr}</td>
+          <td>${f.proto}</td>
+          <td>${f.codec}</td>
+          <td>${f.vbr}</td>
+          <td>${f.abr}</td>
+          <td>${f.asr}</td>
+          <td class="muted">${f.info}</td>
+        `;
+        // Clicking the row selects the radio
+        tr.addEventListener('click', (e) => {
+          const input = tr.querySelector('input[type="radio"]');
+          if (e.target !== input) input.checked = true;
+          state.mediaReady = true; // selecting a format implies media will be prepared
+          updateNavStates();
+        });
+        formatsBody.appendChild(tr);
+      }
+    }
+
+    // Filters UI state
+    function setFilter(next) {
+      state.filter = next;
+      for (const btn of [filterAll, filterVideo, filterAudio]) btn.classList.remove('active');
+      if (next === 'all') filterAll.classList.add('active');
+      if (next === 'video') filterVideo.classList.add('active');
+      if (next === 'audio') filterAudio.classList.add('active');
+      renderFormats();
+    }
+
+    // Toggle mode: URL vs Upload
+    function setMode(next) {
+      state.mode = next;
+      if (next === 'url') {
+        modeUrl.style.display = '';
+        modeUpload.style.display = 'none';
+        modeUrlBtn.classList.add('active');
+        modeUploadBtn.classList.remove('active');
+      } else {
+        modeUrl.style.display = 'none';
+        modeUpload.style.display = '';
+        modeUrlBtn.classList.remove('active');
+        modeUploadBtn.classList.add('active');
+      }
+      // Reset relevant partial UI
+      processState.style.display = 'none';
+      processError.style.display = 'none';
+      if (next === 'url') {
+        resultsArea.style.display = state.processed ? '' : 'none';
+      }
+      updateActionButtons();
+    }
+
+    // Simulate progress in footer and call callback at end
+    function simulateProgress(label, ms = 2600, onDone = () => {}) {
+      progressLabel.textContent = label;
+      progressLabel.style.display = 'block';
+      progressBar.style.display = 'block';
+      progressFill.style.width = '0%';
+
+      const start = performance.now();
+      function tick(now) {
+        const elapsed = now - start;
+        const ratio = Math.min(1, elapsed / ms);
+        progressFill.style.width = (ratio * 100).toFixed(1) + '%';
+        if (ratio < 1) requestAnimationFrame(tick);
+        else {
+          setTimeout(() => {
+            progressBar.style.display = 'none';
+            progressLabel.style.display = 'none';
+            onDone();
+          }, 200);
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+
+    function updateNavStates() {
+      // Step badges
+      if (state.step === 1) {
+        stepNav1.classList.add('active');
+        status1.textContent = 'Actual';
+        stepNav2.classList.remove('active');
+      } else {
+        stepNav1.classList.remove('active');
+        status1.textContent = 'Completado';
+        status1.classList.add('done');
+        stepNav2.classList.add('active');
+        status2.textContent = 'Actual';
+        status2.classList.remove('locked');
+      }
+
+      // Lock/Unlock Step 2 depending on media readiness
+      if (state.mediaReady) {
+        status2.classList.remove('locked');
+        status2.textContent = state.step === 2 ? 'Actual' : 'Listo';
+      } else {
+        status2.classList.add('locked');
+        status2.textContent = 'Pendiente';
+      }
+
+      // Header title
+      screenTitle.textContent = state.step === 1 ? 'Selección de Media' : 'Corte / Trim';
+    }
+
+    function showStep(step) {
+      state.step = step;
+      if (step === 1) {
+        screen1.style.display = '';
+        screen2.style.display = 'none';
+      } else {
+        screen1.style.display = 'none';
+        screen2.style.display = '';
+      }
+      updateNavStates();
+    }
+
+    function updateActionButtons() {
+      // Screen 1 footer actions
+      const inUpload = state.mode === 'upload';
+      downloadBtn.style.display = inUpload ? 'none' : '';
+      // "Cortar" is always present; enable based on media readiness (after processing + selection or upload)
+      goTrimBtn.disabled = !state.mediaReady;
+    }
+
+    // URL processing simulation
+    processBtn.addEventListener('click', () => {
+      const url = (urlInput.value || '').trim();
+      processError.style.display = 'none';
+      if (!url || !/^https?:\/\//i.test(url)) {
+        processError.style.display = '';
+        return;
+      }
+      processState.style.display = '';
+      resultsArea.style.display = 'none';
+      state.processed = false;
+      setTimeout(() => {
+        processState.style.display = 'none';
+        state.processed = true;
+        resultsArea.style.display = '';
+        renderFormats();
+      }, 900);
+    });
+
+    // Filters
+    filterAll.addEventListener('click', () => setFilter('all'));
+    filterVideo.addEventListener('click', () => setFilter('video'));
+    filterAudio.addEventListener('click', () => setFilter('audio'));
+
+    // Mode switches
+    modeUrlBtn.addEventListener('click', () => setMode('url'));
+    modeUploadBtn.addEventListener('click', () => setMode('upload'));
+
+    // Upload handling (UI only)
+    function handleFiles(files) {
+      if (!files || !files.length) return;
+      const file = files[0];
+      fileNameEl.textContent = file.name;
+      uploadInfo.style.display = '';
+      state.mediaReady = true;
+      updateNavStates();
+      updateActionButtons();
+    }
+    dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.style.borderColor = '#4a72d0'; });
+    dropZone.addEventListener('dragleave', (e) => { dropZone.style.borderColor = 'var(--border)'; });
+    dropZone.addEventListener('drop', (e) => { e.preventDefault(); dropZone.style.borderColor = 'var(--border)'; handleFiles(e.dataTransfer.files); });
+    fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+
+    // Footer progress triggers (Download / Go Trim)
+    downloadBtn.addEventListener('click', () => {
+      if (!state.processed) {
+        // Guardrail: must process URL first
+        processError.style.display = '';
+        processError.textContent = 'Procesa una URL y selecciona un formato antes de descargar.';
+        return;
+      }
+      simulateProgress('Procesando en backend…', 2600, () => {
+        // Simulated completion toast
+        alert('Descarga completada (simulada).');
+        // Step 1 stays current; mark as done
+        status1.textContent = 'Completado';
+        status1.classList.add('done');
+      });
+    });
+
+    goTrimBtn.addEventListener('click', () => {
+      if (!state.mediaReady) return;
+      simulateProgress('Preparando media…', 1600, () => {
+        showStep(2);
+      });
+    });
+
+    backToStep1.addEventListener('click', () => {
+      showStep(1);
+    });
+
+    trimAndDownloadBtn.addEventListener('click', () => {
+      simulateProgress('Cortando en backend…', 2200, () => {
+        alert('Corte listo y descarga iniciada (simulada).');
+        status2.textContent = 'Completado';
+        status2.classList.add('done');
+      });
+    });
+
+    // Sidebar navigation constraints
+    stepNav1.addEventListener('click', () => showStep(1));
+    stepNav2.addEventListener('click', () => {
+      if (!state.mediaReady) {
+        alert('Necesitas cargar/seleccionar un medio antes de ir a Cortar.');
+        return;
+      }
+      showStep(2);
+    });
+
+    // Burger menu (mobile)
+    burgerBtn.addEventListener('click', () => { sidebar.classList.toggle('open'); });
+
+    // Reset pipeline
+    resetBtn.addEventListener('click', () => {
+      // Reset state
+      state.mode = 'url';
+      state.filter = 'all';
+      state.processed = false;
+      state.mediaReady = false;
+      showStep(1);
+      setMode('url');
+      resultsArea.style.display = 'none';
+      urlInput.value = '';
+      uploadInfo.style.display = 'none';
+      status1.textContent = 'Actual';
+      status1.classList.remove('done');
+      status2.textContent = 'Pendiente';
+      status2.classList.add('locked');
+      updateActionButtons();
+    });
+
+    // ================================
+    // Step 2: timeline handles (drag UI only)
+    // ================================
+    let dragging = null; // 'start' | 'end' | null
+
+    function pctToPx(pct) { return (timeline.clientWidth) * pct; }
+    function pxToPct(px) { return Math.min(1, Math.max(0, px / timeline.clientWidth)); }
+
+    function setHandlesByPct(startPct, endPct) {
+      const left = startPct * 100;
+      const right = (1 - endPct) * 100;
+      handleStart.style.left = left + '%';
+      handleEnd.style.right = right + '%';
+      segment.style.left = left + '%';
+      segment.style.right = right + '%';
+    }
+
+    // Parse mm:ss:ms and format utilities (best-effort)
+    function parseTime(str) {
+      const m = (str || '').trim().match(/^(\d{2}):(\d{2}):(\d{3})$/);
+      if (!m) return 0;
+      const mm = parseInt(m[1], 10) || 0;
+      const ss = parseInt(m[2], 10) || 0;
+      const ms = parseInt(m[3], 10) || 0;
+      return mm * 60_000 + ss * 1_000 + ms;
+    }
+    function fmtTime(totalMs) {
+      const clamp = Math.max(0, totalMs|0);
+      const mm = String(Math.floor(clamp / 60000)).padStart(2, '0');
+      const ss = String(Math.floor((clamp % 60000) / 1000)).padStart(2, '0');
+      const ms = String(clamp % 1000).padStart(3, '0');
+      return `${mm}:${ss}:${ms}`;
+    }
+
+    // Assume demo media duration 60s (for UI)
+    const DEMO_DURATION_MS = 60_000;
+
+    function pctFromTime(ms) { return ms / DEMO_DURATION_MS; }
+    function timeFromPct(pct) { return Math.round(pct * DEMO_DURATION_MS); }
+
+    // Initialize with default inputs
+    function syncHandlesFromInputs() {
+      const s = pctFromTime(parseTime(startTime.value));
+      const e = pctFromTime(parseTime(endTime.value));
+      const startPct = Math.max(0, Math.min(0.99, Math.min(s, e - 0.01)));
+      const endPct = Math.max(startPct + 0.01, Math.min(1, Math.max(s, e)));
+      setHandlesByPct(startPct, endPct);
+    }
+
+    // Dragging behavior
+    function onMouseDown(e) {
+      if (e.target === handleStart) dragging = 'start';
+      else if (e.target === handleEnd) dragging = 'end';
+      else dragging = null;
+    }
+    function onMouseMove(e) {
+      if (!dragging) return;
+      const rect = timeline.getBoundingClientRect();
+      const x = e.clientX - rect.left; // px from left
+      let pct = pxToPct(x);
+      // Current other handle positions
+      const leftPct = parseFloat(handleStart.style.left) / 100;
+      const rightPct = 1 - parseFloat(handleEnd.style.right) / 100;
+      if (dragging === 'start') {
+        pct = Math.min(pct, rightPct - 0.01);
+        const ms = timeFromPct(pct);
+        startTime.value = fmtTime(ms);
+      } else if (dragging === 'end') {
+        pct = Math.max(pct, leftPct + 0.01);
+        const ms = timeFromPct(pct);
+        endTime.value = fmtTime(ms);
+      }
+      syncHandlesFromInputs();
+    }
+    function onMouseUp() { dragging = null; }
+
+    timeline.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+
+    // Buttons to mark times (use a simple stepping demo)
+    markStartBtn.addEventListener('click', () => {
+      startTime.value = fmtTime(10_000); // demo: mark 10s
+      syncHandlesFromInputs();
+    });
+    markEndBtn.addEventListener('click', () => {
+      endTime.value = fmtTime(40_000); // demo: mark 40s
+      syncHandlesFromInputs();
+    });
+
+    // Manual edit on inputs
+    startTime.addEventListener('change', syncHandlesFromInputs);
+    endTime.addEventListener('change', syncHandlesFromInputs);
+
+    // Simulated playback (just an animation of segment highlight)
+    let playing = false;
+    let segAnimId = null;
+    playBtn.addEventListener('click', togglePlay);
+    playSegmentBtn.addEventListener('click', playOnlySegment);
+
+    function togglePlay() {
+      playing = !playing;
+      // No actual media; we could blink the player border to indicate state
+      document.getElementById('playerBox').style.outline = playing ? '2px solid var(--accent)' : 'none';
+    }
+
+    function playOnlySegment() {
+      if (segAnimId) cancelAnimationFrame(segAnimId);
+      const rect = timeline.getBoundingClientRect();
+      const tlW = rect.width;
+      const leftPct = parseFloat(handleStart.style.left) / 100;
+      const rightPct = 1 - parseFloat(handleEnd.style.right) / 100;
+      const startX = leftPct * tlW;
+      const endX = rightPct * tlW;
+      const duration = (rightPct - leftPct) * DEMO_DURATION_MS; // proportional
+
+      const overlay = document.createElement('div');
+      overlay.style.position = 'absolute';
+      overlay.style.top = '0'; overlay.style.bottom = '0'; overlay.style.left = startX + 'px';
+      overlay.style.width = '2px'; overlay.style.background = '#fff'; overlay.style.opacity = '0.7';
+      timeline.appendChild(overlay);
+
+      const startTimeMs = performance.now();
+      function step(now) {
+        const t = now - startTimeMs;
+        const r = Math.min(1, t / duration);
+        overlay.style.left = (startX + (endX - startX) * r) + 'px';
+        if (r < 1) segAnimId = requestAnimationFrame(step);
+        else setTimeout(() => overlay.remove(), 80);
+      }
+      segAnimId = requestAnimationFrame(step);
+    }
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (state.step !== 2) return;
+      if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+      if (e.key.toLowerCase() === 'i') { markStartBtn.click(); }
+      if (e.key.toLowerCase() === 'o') { markEndBtn.click(); }
+    });
+
+    // Initial UI setup
+    renderFormats();
+    updateNavStates();
+    updateActionButtons();
+    syncHandlesFromInputs();
+  </script>
+</body>
+</html>
