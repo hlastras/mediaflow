@@ -24,6 +24,24 @@
       --radius: 14px;
       --radius-sm: 10px;
       --pad: 16px;
+      --bg-grad-start: #192032;
+    }
+
+    /* Light theme overrides */
+    :root[data-theme="light"] {
+      --bg: #f6f9ff;
+      --panel: #ffffff;
+      --panel-2: #f5f7fb;
+      --text: #0e1320;
+      --muted: #5a6272;
+      --border: #d6deed;
+      --accent: #2a7bff;
+      --accent-2: #2aa876;
+      --warn: #b67b0a;
+      --danger: #e25555;
+      --disabled: #9aa3b2;
+      --shadow: 0 10px 30px rgba(0,0,0,.08);
+      --bg-grad-start: #e8efff;
     }
 
     /* Global reset & base */
@@ -33,7 +51,7 @@
       margin: 0;
       font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
       color: var(--text);
-      background: radial-gradient(1200px 800px at 20% -10%, #192032 0%, var(--bg) 50%); 
+      background: radial-gradient(1200px 800px at 20% -10%, var(--bg-grad-start) 0%, var(--bg) 50%); 
     }
     a { color: inherit; text-decoration: none; }
     button { font: inherit; }
@@ -59,6 +77,7 @@
       padding: 0 16px 0 12px;
       position: sticky; top: 0; z-index: 5;
     }
+    :root[data-theme="light"] header.app-header { background: linear-gradient(180deg, #ffffff 0%, #f3f6fc 100%); }
 
     .brand {
       display: flex; align-items: center; gap: 10px;
@@ -88,6 +107,7 @@
       padding: 14px 10px 12px 12px;
       position: sticky; top: 0; height: 100vh; overflow-y: auto;
     }
+    :root[data-theme="light"] aside.sidebar { background: linear-gradient(180deg, #f8faff 0%, #f3f6fc 100%); }
     .sidebar .app-name { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; padding: 8px; }
     .sidebar .pipeline {
       display: grid; gap: 8px; margin-top: 8px;
@@ -100,10 +120,12 @@
     }
     .step:hover { border-color: #32405e; }
     .step.active { outline: 2px solid var(--accent); background: #182033; }
+    :root[data-theme="light"] .step.active { background: #eaf0ff; }
     .step .icon {
       width: 28px; height: 28px; border-radius: 8px; background: #1d2536;
       display: grid; place-items: center; color: #9db7ff; font-size: 16px;
     }
+    :root[data-theme="light"] .step .icon { background: #e9eef9; color: #3b5bcc; }
     /* Sidebar step titles: allow full line, no ellipsis; badges hidden */
     .step > div:nth-child(2) { min-width: 0; }
     .step > div:nth-child(2) > div:first-child {
@@ -145,7 +167,7 @@
       padding: 8px 16px; border-radius: 999px; border: 1px solid transparent; cursor: pointer; color: var(--muted);
       background: transparent;
     }
-    .mode-btn.active { color: var(--text); background: #0e1320; border-color: #2a3550; }
+    .mode-btn.active { color: var(--text); background: var(--panel); border-color: var(--border); }
 
     /* URL input row */
     .row { display: grid; gap: 10px; }
@@ -153,14 +175,14 @@
       grid-template-columns: 1fr auto; align-items: center;
     }
     .input {
-      background: #0f1522; border: 1px solid var(--border); color: var(--text);
+      background: var(--panel); border: 1px solid var(--border); color: var(--text);
       padding: 12px 14px; border-radius: 10px; width: 100%; outline: none;
     }
     .input:focus { border-color: #3a4b72; box-shadow: 0 0 0 3px rgba(90, 120, 200, .15); }
 
     .btn {
       padding: 12px 16px; border-radius: 12px; border: 1px solid var(--border);
-      background: #0f1522; color: var(--text); cursor: pointer; transition: transform .08s ease, border-color .12s ease, background .12s ease;
+      background: var(--panel); color: var(--text); cursor: pointer; transition: transform .08s ease, border-color .12s ease, background .12s ease;
     }
     .btn:hover { transform: translateY(-1px); border-color: #3a4b72; }
     .btn.primary { background: linear-gradient(180deg, #2a7bff, #1f5cd6); border-color: #2c61d4; }
@@ -182,6 +204,7 @@
     .spinner { width: 16px; height: 16px; border: 2px solid #3a4b72; border-top-color: transparent; border-radius: 50%; display: inline-block; animation: spin .9s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .alert { background: #25181c; border: 1px solid #4a2028; color: #f7a7b1; padding: 10px 12px; border-radius: 8px; }
+    :root[data-theme="light"] .alert { background: #fff4f4; border-color: #ffd5d5; color: #8b1a1a; }
 
     /* Toggle audio/video for results table */
     .segmented {
@@ -189,7 +212,8 @@
       background: var(--panel-2);
     }
     .segmented button { padding: 6px 12px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; }
-    .segmented button.active { color: var(--text); background: #0f1522; border-color: #32405e; }
+    .segmented button.active { color: var(--text); background: var(--panel); border-color: var(--border); }
+    :root[data-theme="light"] .segmented { background: #eef3ff; }
 
     /* Formats table */
     .table-wrap { margin-top: 12px; border-radius: var(--radius); border: 1px solid var(--border); overflow: hidden; }
@@ -198,6 +222,10 @@
     tbody td { padding: 10px; border-top: 1px solid #1e2536; color: #d5d8e1; }
     tbody tr:nth-child(2n) td { background: #12192a; }
     tbody tr:hover td { background: #101628; }
+    :root[data-theme="light"] thead th { background: #eef3ff; color: #263046; }
+    :root[data-theme="light"] tbody td { color: #1f2738; border-top: 1px solid var(--border); }
+    :root[data-theme="light"] tbody tr:nth-child(2n) td { background: #f7f9ff; }
+    :root[data-theme="light"] tbody tr:hover td { background: #eef3ff; }
     .td-radio { width: 80px; }
     .muted { color: var(--muted); }
 
@@ -207,6 +235,7 @@
       background: linear-gradient(180deg, #101523 0%, #0d1120 100%);
       border-top: 1px solid var(--border);
     }
+    :root[data-theme="light"] footer.app-footer { background: linear-gradient(180deg, #ffffff 0%, #f3f6fc 100%); }
     .progress-area { flex: 1; display: grid; gap: 6px; }
     .progress-bar { height: 10px; background: #0c1220; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; display: none; }
     .progress-bar .fill { height: 100%; width: 0%; background: linear-gradient(90deg, #1e5fe9, #58d3a0); transition: width .2s ease; }
@@ -220,6 +249,9 @@
       height: 320px; border-radius: var(--radius); border: 1px solid var(--border); background: repeating-linear-gradient(45deg, #12192a, #12192a 12px, #131a2d 12px, #131a2d 24px);
       display: grid; place-items: center; color: var(--muted); position: relative; overflow: hidden;
     }
+    :root[data-theme="light"] .player-box { background: repeating-linear-gradient(45deg, #f2f6ff, #f2f6ff 12px, #eaf0ff 12px, #eaf0ff 24px); }
+    :root[data-theme="light"] .card { background: var(--panel); border-color: var(--border); }
+    :root[data-theme="light"] .sidebar .reset { background: #ffffff; color: #263046; }
     .player-box .big-play { font-size: 42px; opacity: .25; }
 
     .timeline {
@@ -235,8 +267,9 @@
     .timeline-row .timeline { flex: 1; }
     .pp-btn {
       width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--border);
-      background: #0f1522; color: var(--text); display: grid; place-items: center; cursor: pointer;
+      background: var(--panel-2); color: var(--text); display: grid; place-items: center; cursor: pointer;
     }
+    :root[data-theme="light"] .pp-btn { background: #ffffff; }
     .pp-btn:hover { border-color: #3a4b72; }
     .pp-btn svg { width: 16px; height: 16px; }
 
@@ -246,10 +279,16 @@
     .control-block { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: grid; gap: 6px; }
     .control-flex { display: flex; gap: 12px; align-items: center; justify-content: center; }
     .time-input { width: 160px; }
-    .controls .input { background: #0b1424; border-color: #2a3550; box-shadow: inset 0 0 0 1px rgba(42,53,80,.35); }
+    .controls .input { background: var(--panel); border-color: var(--border); box-shadow: inset 0 0 0 1px rgba(42,53,80,.15); }
     .controls .btn { background: linear-gradient(180deg, #1a2a4a, #132039); border-color: #2a3550; }
     .control-flex .btn, .control-flex .input { height: 42px; }
     .control-flex .btn { white-space: nowrap; }
+
+    /* Light theme button tweaks */
+    :root[data-theme="light"] .controls .btn { background: linear-gradient(180deg, #f9fbff, #eef3ff); border-color: var(--border); }
+    :root[data-theme="light"] .btn.primary { background: linear-gradient(180deg, #3b82f6, #2563eb); border-color: #2563eb; color: #fff; }
+    :root[data-theme="light"] .btn.success { background: linear-gradient(180deg, #34d399, #10b981); border-color: #10b981; color: #0b1a13; }
+    :root[data-theme="light"] .btn.warn { background: linear-gradient(180deg, #ffd173, #f0b84d); }
 
     /* Tooltip (simple) */
     [data-tooltip] { position: relative; }
@@ -259,6 +298,7 @@
       background: #0f1320; color: #cfd6e6; border: 1px solid #323c58; border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: nowrap;
       box-shadow: var(--shadow);
     }
+    :root[data-theme="light"] [data-tooltip]:hover::after { background: #ffffff; color: #263046; border-color: var(--border); }
 
     /* Responsive: collapse sidebar */
     .burger { display: none; }
@@ -329,7 +369,9 @@
         </div>
       </div>
       <div class="header-actions">
-        <button class="icon-btn" id="helpBtn" data-tooltip="Consejos rápidos: 1) Pega una URL o sube archivo. 2) Elije formato. 3) Descarga o continúa a Cortar.">?</button>
+        <button class="icon-btn" id="themeToggleBtn" aria-label="Cambiar tema" data-tooltip="Cambiar tema">
+          <svg id="themeIcon" viewBox="0 0 24 24" fill="currentColor" width="18" height="18" aria-hidden="true"></svg>
+        </button>
       </div>
     </header>
 
@@ -399,7 +441,7 @@
 
           <!-- Mode: Upload -->
           <div id="modeUpload" class="mode" style="display:none;">
-            <div id="dropZone" class="card" style="border-style:dashed; border-width:2px; padding: 24px; text-align:center; background:#101624;">
+            <div id="dropZone" class="card" style="border-style:dashed; border-width:2px; padding: 24px; text-align:center; background: var(--panel-2);">
               <div style="font-size:15px; color: var(--muted);">Arrastra y suelta un archivo aquí</div>
               <div style="margin:8px 0; color:#7aa2ff;">o</div>
               <label class="btn" for="fileInput">Seleccionar Archivo</label>
@@ -571,6 +613,8 @@
     const playSegmentBtn = document.getElementById('playSegmentBtn');
 
     const resetBtn = document.getElementById('resetBtn');
+    const themeToggleBtn = document.getElementById('themeToggleBtn');
+    const themeIcon = document.getElementById('themeIcon');
 
     // Mock dataset (short, enough to show filtering & radio groups)
     // NOTE: Only UI simulation; IDs and fields are illustrative
@@ -981,6 +1025,34 @@
 
     // Keyboard shortcuts
     // Shortcuts removed (no keyboard shortcuts required)
+
+    // Theme setup
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const savedTheme = localStorage.getItem('mf_theme');
+    const initialTheme = savedTheme || (prefersDark ? 'dark' : 'light');
+    setTheme(initialTheme);
+
+    function setTheme(theme) {
+      const root = document.documentElement;
+      if (theme === 'light') root.setAttribute('data-theme', 'light');
+      else root.removeAttribute('data-theme');
+      localStorage.setItem('mf_theme', theme);
+      // update icon with refined SVGs (sun for light, moon for dark)
+      if (theme === 'light') {
+        // Sun icon with rays
+        themeIcon.setAttribute('viewBox', '0 0 24 24');
+        themeIcon.innerHTML = '<path d="M6.76 4.84L5.34 3.42 3.92 4.84l1.42 1.42 1.42-1.42zM1 11h3v2H1v-2zm10-7h2v3h-2V4zm9.66-.58l-1.41 1.42 1.41 1.41 1.42-1.41-1.42-1.42zM20 11h3v2h-3v-2zM6.76 19.16l-1.42 1.42 1.42 1.42 1.41-1.42-1.41-1.42zM11 20h2v3h-2v-3zm7.24-.84l1.41 1.42 1.42-1.42-1.42-1.41-1.41 1.41z"/><circle cx="12" cy="12" r="4"/>';
+      } else {
+        // Crescent moon
+        themeIcon.setAttribute('viewBox', '0 0 24 24');
+        themeIcon.innerHTML = '<path d="M21 12.79A9 9 0 1111.21 3a7 7 0 109.79 9.79z"/>';
+      }
+    }
+
+    themeToggleBtn.addEventListener('click', () => {
+      const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+      setTheme(isLight ? 'dark' : 'light');
+    });
 
     // Initial UI setup
     renderFormats();
