@@ -230,13 +230,26 @@
     .handle { position: absolute; top: -4px; width: 10px; height: 24px; border-radius: 2px; background: #22304f; border: 1px solid #35507e; cursor: ew-resize; }
     .handle.start { background: #163d32; border-color: #2a6f5b; }
     .handle.end { background: #4a1f1f; border-color: #8a3a3a; }
+    /* Timeline row with play/pause button */
+    .timeline-row { display: flex; align-items: center; gap: 10px; }
+    .timeline-row .timeline { flex: 1; }
+    .pp-btn {
+      width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--border);
+      background: #0f1522; color: var(--text); display: grid; place-items: center; cursor: pointer;
+    }
+    .pp-btn:hover { border-color: #3a4b72; }
+    .pp-btn svg { width: 16px; height: 16px; }
 
     .controls {
-      display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; align-items: center;
+      display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: center;
     }
     .control-block { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: grid; gap: 6px; }
-    .control-flex { display: flex; gap: 8px; align-items: center; }
-    .time-input { width: 130px; }
+    .control-flex { display: flex; gap: 12px; align-items: center; justify-content: center; }
+    .time-input { width: 160px; }
+    .controls .input { background: #0b1424; border-color: #2a3550; box-shadow: inset 0 0 0 1px rgba(42,53,80,.35); }
+    .controls .btn { background: linear-gradient(180deg, #1a2a4a, #132039); border-color: #2a3550; }
+    .control-flex .btn, .control-flex .input { height: 42px; }
+    .control-flex .btn { white-space: nowrap; }
 
     /* Tooltip (simple) */
     [data-tooltip] { position: relative; }
@@ -426,10 +439,15 @@
             <div class="player-box" id="playerBox">
               <div class="big-play">Player (demo)</div>
             </div>
-            <div class="timeline" id="timeline">
-              <div class="tl-segment" id="segment" style="left: 8%; right: 24%;"></div>
-              <div class="handle start" id="handleStart" style="left: 8%;"></div>
-              <div class="handle end" id="handleEnd" style="right: 24%;"></div>
+            <div class="timeline-row">
+              <button class="pp-btn" id="ppBtn" aria-label="Play">
+                <svg id="ppIcon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+              </button>
+              <div class="timeline" id="timeline">
+                <div class="tl-segment" id="segment" style="left: 8%; right: 24%;"></div>
+                <div class="handle start" id="handleStart" style="left: 8%;"></div>
+                <div class="handle end" id="handleEnd" style="right: 24%;"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -437,17 +455,9 @@
         <div class="section controls">
           <div class="control-block">
             <div class="control-flex">
-              <button class="btn" id="playBtn">Play / Pausa</button>
-            </div>
-            <div class="muted" style="font-size:12px;">Barra superior indica el segmento</div>
-          </div>
-
-          <div class="control-block">
-            <div class="control-flex">
               <button class="btn" id="markStartBtn">Corte Inicial</button>
               <input class="input time-input" id="startTime" value="00:10:000" />
             </div>
-            <div class="muted" style="font-size:12px;">Formato mm:ss:ms</div>
           </div>
 
           <div class="control-block">
@@ -455,18 +465,12 @@
               <button class="btn" id="markEndBtn">Corte Final</button>
               <input class="input time-input" id="endTime" value="00:40:000" />
             </div>
-            <div class="muted" style="font-size:12px;">Edita manualmente para ajustar</div>
           </div>
 
           <div class="control-block">
             <div class="control-flex">
               <button class="btn" id="playSegmentBtn">Reproducir Corte</button>
             </div>
-            <div class="muted" style="font-size:12px;">Simulación: resaltado avanza entre marcas</div>
-          </div>
-
-          <div class="control-block" style="grid-column: span 2;">
-            <div class="help">Atajos: <code>Espacio</code> Play/Pausa, <code>I</code> Corte Inicial, <code>O</code> Corte Final</div>
           </div>
         </div>
 
@@ -562,7 +566,8 @@
     const endTime = document.getElementById('endTime');
     const markStartBtn = document.getElementById('markStartBtn');
     const markEndBtn = document.getElementById('markEndBtn');
-    const playBtn = document.getElementById('playBtn');
+    const ppBtn = document.getElementById('ppBtn');
+    const ppIcon = document.getElementById('ppIcon');
     const playSegmentBtn = document.getElementById('playSegmentBtn');
 
     const resetBtn = document.getElementById('resetBtn');
@@ -928,13 +933,23 @@
     // Simulated playback (just an animation of segment highlight)
     let playing = false;
     let segAnimId = null;
-    playBtn.addEventListener('click', togglePlay);
+    ppBtn.addEventListener('click', togglePlay);
     playSegmentBtn.addEventListener('click', playOnlySegment);
 
     function togglePlay() {
       playing = !playing;
-      // No actual media; we could blink the player border to indicate state
-      document.getElementById('playerBox').style.outline = playing ? '2px solid var(--accent)' : 'none';
+      const playerBox = document.getElementById('playerBox');
+      playerBox.style.outline = playing ? '2px solid var(--accent)' : 'none';
+      // Toggle icon (SVG path)
+      if (playing) {
+        ppIcon.setAttribute('viewBox', '0 0 24 24');
+        ppIcon.innerHTML = '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>';
+        ppBtn.setAttribute('aria-label', 'Pausa');
+      } else {
+        ppIcon.setAttribute('viewBox', '0 0 24 24');
+        ppIcon.innerHTML = '<path d="M8 5v14l11-7z"/>';
+        ppBtn.setAttribute('aria-label', 'Play');
+      }
     }
 
     function playOnlySegment() {
@@ -965,12 +980,7 @@
     }
 
     // Keyboard shortcuts
-    window.addEventListener('keydown', (e) => {
-      if (state.step !== 2) return;
-      if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-      if (e.key.toLowerCase() === 'i') { markStartBtn.click(); }
-      if (e.key.toLowerCase() === 'o') { markEndBtn.click(); }
-    });
+    // Shortcuts removed (no keyboard shortcuts required)
 
     // Initial UI setup
     renderFormats();
