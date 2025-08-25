@@ -1,0 +1,79 @@
+:root {
+    /* Base palette - Dark theme */
+    --color-bg: #0f1115;              /* app background */
+    --color-surface-1: #151922;       /* panels/cards */
+    --color-surface-2: #1b2130;       /* alt surface */
+    --color-text: #e6e9ef;            /* primary text */
+    --color-text-muted: #9aa3b2;      /* secondary text */
+    --color-border: #283046;          /* borders */
+    --color-accent: #6aa3ff;          /* interactive accent */
+    --color-positive: #4ade80;        /* success - más vibrante y consistente */
+    --color-warn: #fbbf24;            /* warning - mejor contraste */
+    --color-danger: #f87171;          /* danger - más suave y armonioso */
+    --color-disabled: #5a6272;        /* disabled */
+    --color-bg-grad-start: #192032;   /* background gradient start */
+  
+    /* Elevation & radius */
+    --shadow-elevated: 0 10px 30px rgba(0,0,0,.35);
+    --radius-lg: 14px;
+    --radius-md: 10px;
+  
+    /* Action gradients - Dark theme (mejorados para armonía) */
+    --gradient-primary: linear-gradient(135deg, #6aa3ff, #4f8bff);
+    --gradient-success: linear-gradient(135deg, #4ade80, #22c55e);
+    --gradient-warn: linear-gradient(135deg, #fbbf24, #f59e0b);
+    --gradient-danger: linear-gradient(135deg, #f87171, #ef4444);
+    --gradient-ctrl: linear-gradient(135deg, #1f2937, #111827);
+    --gradient-header: linear-gradient(180deg, #151b28 0%, #0f1419 100%);
+    --gradient-sidebar: linear-gradient(180deg, #111623 0%, #0d1017 100%);
+    --gradient-footer: linear-gradient(180deg, #101523 0%, #0a0e18 100%);
+    --gradient-logo: linear-gradient(135deg, #6aa3ff, #4ade80);
+    --gradient-progress: linear-gradient(90deg, #6aa3ff, #4ade80);
+  
+    /* Role aliases */
+    --role-bg: var(--color-bg);
+    --role-surface: var(--color-surface-1);
+    --role-surface-alt: var(--color-surface-2);
+    --role-text: var(--color-text);
+    --role-text-muted: var(--color-text-muted);
+    --role-border: var(--color-border);
+    --role-accent: var(--color-accent);
+    --role-success: var(--color-positive);
+    --role-warn: var(--color-warn);
+    --role-danger: var(--color-danger);
+    --role-disabled: var(--color-disabled);
+    --role-shadow: var(--shadow-elevated);
+    --role-radius: var(--radius-lg);
+    --role-radius-sm: var(--radius-md);
+    --role-bg-grad-start: var(--color-bg-grad-start);
+  }
+  
+  /* Light theme overrides - Mejorado para consistencia */
+  :root[data-theme="light"] {
+    --color-bg: #f8fafc;              /* más suave que el blanco puro */
+    --color-surface-1: #ffffff;
+    --color-surface-2: #f1f5f9;       /* mejor contraste con surface-1 */
+    --color-text: #0f172a;            /* más contraste para legibilidad */
+    --color-text-muted: #64748b;      /* mejor equilibrio */
+    --color-border: #e2e8f0;          /* más sutil */
+    --color-accent: #3b82f6;          /* azul más estándar y legible */
+    --color-positive: #10b981;        /* verde consistente con dark */
+    --color-warn: #f59e0b;            /* amarillo más balanceado */
+    --color-danger: #ef4444;          /* rojo consistente */
+    --color-disabled: #94a3b8;        /* mejor contraste */
+    --color-bg-grad-start: #f1f5f9;
+  
+    --shadow-elevated: 0 10px 30px rgba(0,0,0,.08);
+  
+    /* Light theme gradients - Armonizados */
+    --gradient-primary: linear-gradient(135deg, #3b82f6, #2563eb);
+    --gradient-success: linear-gradient(135deg, #10b981, #059669);
+    --gradient-warn: linear-gradient(135deg, #f59e0b, #d97706);
+    --gradient-danger: linear-gradient(135deg, #ef4444, #dc2626);
+    --gradient-ctrl: linear-gradient(135deg, #f8fafc, #f1f5f9);
+    --gradient-header: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    --gradient-sidebar: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+    --gradient-footer: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    --gradient-logo: linear-gradient(135deg, #3b82f6, #10b981);
+    --gradient-progress: linear-gradient(90deg, #3b82f6, #10b981);
+  }
