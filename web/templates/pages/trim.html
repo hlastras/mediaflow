@@ -1,0 +1,54 @@
+{{ define "trim" }}
+{{ template "base" . }}
+{{ end }}
+
+{{ define "content" }}
+<section class="card" id="screen2">
+  <div class="section">
+    <div class="player-shell">
+      <div class="player-box" id="playerBox">
+        <div class="big-play">Player (demo)</div>
+      </div>
+      <div class="timeline-row">
+        <button class="pp-btn" id="ppBtn" aria-label="Play">
+          <svg id="ppIcon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+        </button>
+        <div class="timeline" id="timeline">
+          <div class="tl-segment" id="segment" style="left: 8%; right: 24%;"></div>
+          <div class="handle start" id="handleStart" style="left: 8%;"></div>
+          <div class="handle end" id="handleEnd" style="right: 24%;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section controls">
+    <div class="control-block">
+      <div class="control-flex">
+        <button class="btn" id="markStartBtn">Corte Inicial</button>
+        <input class="input time-input" id="startTime" value="00:10:000" />
+      </div>
+    </div>
+    <div class="control-block">
+      <div class="control-flex">
+        <button class="btn" id="markEndBtn">Corte Final</button>
+        <input class="input time-input" id="endTime" value="00:40:000" />
+      </div>
+    </div>
+    <div class="control-block">
+      <div class="control-flex">
+        <button class="btn" id="playSegmentBtn">Reproducir Corte</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" style="display:flex; justify-content:space-between; align-items:center;">
+    <a class="btn ghost" hx-get="/" hx-target="main" hx-push-url="true">← Volver</a>
+    <div class="action-group">
+      <button class="action-btn" id="finishFromTrimBtn">Descargar y Finalizar</button>
+      <button class="action-btn is-hidden" id="goSubsFromTrimBtn">Ir a Subtitular (soon)</button>
+    </div>
+  </div>
+</section>
+{{ end }}
+

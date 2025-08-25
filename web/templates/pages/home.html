@@ -1,0 +1,76 @@
+{{ define "home" }}
+{{ template "base" . }}
+{{ end }}
+
+{{ define "content" }}
+<section class="card" id="screen1" hx-boost="true">
+  <div class="section">
+    <div class="mode-toggle" role="tablist" aria-label="Modo de entrada">
+      <button class="mode-btn active" id="modeUrlBtn" role="tab" aria-selected="true">Descargar desde URL</button>
+      <button class="mode-btn" id="modeUploadBtn" role="tab" aria-selected="false">Subir Archivo Local</button>
+    </div>
+
+    <div id="modeUrl" class="mode">
+      <div class="row inline">
+        <input id="urlInput" class="input" placeholder="Pega enlace de YouTube, Twitter, Instagram, Vimeo…" />
+        <button class="btn primary" id="processBtn">Procesar</button>
+      </div>
+
+      <div id="processState" style="display:none; margin-top:12px;" class="help"><span class="spinner"></span> Analizando formatos…</div>
+      <div id="processError" style="display:none; margin-top:12px;" class="alert">URL no válida. Revisa e inténtalo de nuevo.</div>
+
+      <div id="resultsArea" style="display:none; margin-top:14px;">
+        <div class="segmented" role="tablist" aria-label="Filtrar resultados">
+          <button class="active" id="filterAll">Todo</button>
+          <button id="filterVideo">Video</button>
+          <button id="filterAudio">Audio</button>
+        </div>
+        <div class="table-wrap" role="region" aria-label="Formatos disponibles">
+          <table id="formatsTable">
+            <thead>
+              <tr>
+                <th class="td-radio">Elegir</th>
+                <th>Tipo</th>
+                <th>Resolución</th>
+                <th>Filesize</th>
+                <th>TBR</th>
+                <th>Proto</th>
+                <th>Codec</th>
+                <th>VBR</th>
+                <th>ABR</th>
+                <th>ASR</th>
+                <th>Info</th>
+              </tr>
+            </thead>
+            <tbody id="formatsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div id="modeUpload" class="mode" style="display:none;">
+      <div id="dropZone" class="card" style="border-style:dashed; border-width:2px; padding: 24px; text-align:center; background: var(--role-surface-alt);">
+        <div style="font-size:15px; color: var(--role-text-muted);">Arrastra y suelta un archivo aquí</div>
+        <div style="margin:8px 0; color:#7aa2ff;">o</div>
+        <label class="btn" for="fileInput">Seleccionar Archivo</label>
+        <input id="fileInput" type="file" accept="video/*,audio/*" style="display:none;" />
+      </div>
+      <div id="uploadInfo" style="display:none; margin-top:10px;">
+        <div class="help">Archivo cargado: <span id="fileName"></span></div>
+        <div class="player-box" style="height:160px; margin-top:10px;">
+          <div class="big-play">Vista previa</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="action-group" id="screen1Nav">
+      <button class="action-btn" id="finishBtn">Descargar y Finalizar</button>
+      <a class="action-btn" hx-get="/trim" hx-target="main" hx-push-url="true">Ir a Cortar</a>
+      <button class="action-btn is-hidden" id="goSubsBtn">Ir a Subtitular (soon)</button>
+    </div>
+  </div>
+</section>
+{{ end }}
+
