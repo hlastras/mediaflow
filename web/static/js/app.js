@@ -235,6 +235,56 @@ function initMediaflowUI() {
     }
     return document.querySelector('#formatsBody input[name="select-' + kind + '"]:checked');
   }
+
+  // --- Download wiring ---
+  function submitDownloadForm(fields) {
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = '/api/download';
+    // Submit as a normal top-level request; browsers keep the page while downloading
+    Object.entries(fields).forEach(([name, value]) => {
+      if (value == null || value === '') return;
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = name;
+      input.value = value;
+      form.appendChild(input);
+    });
+    document.body.appendChild(form);
+    form.submit();
+    // Clean up shortly after submit
+    setTimeout(() => form.remove(), 1000);
+  }
+
+  function handleFinishClick(e) {
+    const btn = e.target && e.target.closest && e.target.closest('#finishBtn');
+    if (!btn) return;
+    e.preventDefault();
+
+    const urlInput = document.getElementById('urlInput');
+    const urlVal = (urlInput?.value || '').trim();
+    if (!urlVal) { alert('Introduce una URL válida.'); return; }
+
+    const mode = getCurrentMode();
+    const pickedVideo = getCheckedRadioForKind('video'); // may be video or av
+    const pickedAudio = getCheckedRadioForKind('audio');
+
+    if (mode === 'all') {
+      if (!pickedVideo || !pickedAudio) { alert('En la pestaña Todo, selecciona Video y Audio.'); return; }
+      submitDownloadForm({ url: urlVal, video_id: pickedVideo.value, audio_id: pickedAudio.value, container: 'mp4' });
+      return;
+    }
+    if (mode === 'video') {
+      if (!pickedVideo) { alert('Selecciona un formato de Video.'); return; }
+      submitDownloadForm({ url: urlVal, format_id: pickedVideo.value, container: 'mp4' });
+      return;
+    }
+    // mode === 'audio'
+    if (!pickedAudio) { alert('Selecciona un formato de Audio.'); return; }
+    submitDownloadForm({ url: urlVal, format_id: pickedAudio.value, container: 'mp4' });
+  }
+
+  document.addEventListener('click', handleFinishClick);
 }
 
 if (document.readyState === 'loading') {

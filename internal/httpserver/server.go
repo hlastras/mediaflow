@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -39,6 +41,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/", s.handleHome)
 	s.mux.HandleFunc("/trim", s.handleTrim)
 	s.mux.HandleFunc("/api/formats", s.handleFormats)
+	s.mux.HandleFunc("/api/download", s.handleDownload)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -412,4 +415,110 @@ func bestVideo(items []formatVM, kind string) string {
 		return items[bestIdx].ID
 	}
 	return ""
+}
+
+// --- Download API ---
+
+// handleDownload downloads and optionally combines formats via yt-dlp and streams the file as attachment.
+// Accepts POST form fields:
+// - url: required
+// - format_id: optional (single combined format id, including av or video-only)
+// - video_id, audio_id: optional pair (both required if provided)
+// - container: optional (default "mp4")
+func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	url := strings.TrimSpace(r.Form.Get("url"))
+	if url == "" {
+		http.Error(w, "url requerida", http.StatusBadRequest)
+		return
+	}
+	formatID := strings.TrimSpace(r.Form.Get("format_id"))
+	videoID := strings.TrimSpace(r.Form.Get("video_id"))
+	audioID := strings.TrimSpace(r.Form.Get("audio_id"))
+	container := strings.TrimSpace(r.Form.Get("container"))
+	if container == "" {
+		container = "mp4"
+	}
+
+	// Build selection argument for yt-dlp
+	var sel string
+	switch {
+	case formatID != "":
+		sel = formatID
+	case videoID != "" && audioID != "":
+		sel = videoID + "+" + audioID
+	case videoID != "":
+		sel = videoID
+	default:
+		http.Error(w, "selección requerida", http.StatusBadRequest)
+		return
+	}
+
+	tmpDir, err := os.MkdirTemp("", "mediaflow-*")
+	if err != nil {
+		log.Printf("tmp dir error: %v", err)
+		http.Error(w, "no se pudo preparar descarga", http.StatusInternalServerError)
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+
+	ts := time.Now().Format("20060102-150405")
+	fileName := fmt.Sprintf("mediaflow-%s.%s", ts, container)
+	outPath := filepath.Join(tmpDir, fileName)
+
+	// Long timeout; downloads/transcodes may take time
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
+	defer cancel()
+	args := []string{"-f", sel, "--recode-video", container, "-o", outPath, url}
+	log.Printf("/api/download yt-dlp %v", args)
+	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
+	// Stream stderr to logs if available (non-fatal if pipe fails)
+	if stderr, err := cmd.StderrPipe(); err == nil {
+		go io.Copy(logWriter{"yt-dlp"}, stderr)
+	}
+	if err := cmd.Run(); err != nil {
+		log.Printf("yt-dlp run error: %v", err)
+		http.Error(w, "falló la descarga/procesado", http.StatusBadRequest)
+		return
+	}
+
+	f, err := os.Open(outPath)
+	if err != nil {
+		log.Printf("open output error: %v", err)
+		http.Error(w, "no se pudo abrir el archivo", http.StatusInternalServerError)
+		return
+	}
+	defer f.Close()
+
+	contentType := contentTypeFor(container)
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", fileName))
+	http.ServeContent(w, r, fileName, time.Now(), f)
+}
+
+type logWriter struct{ prefix string }
+
+func (lw logWriter) Write(p []byte) (int, error) {
+	log.Printf("%s: %s", lw.prefix, strings.TrimSpace(string(p)))
+	return len(p), nil
+}
+
+func contentTypeFor(container string) string {
+	switch strings.ToLower(container) {
+	case "mp4":
+		return "video/mp4"
+	case "mkv":
+		return "video/x-matroska"
+	case "webm":
+		return "video/webm"
+	default:
+		return "application/octet-stream"
+	}
 }
