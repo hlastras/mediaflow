@@ -327,11 +327,13 @@ function initMediaflowUI() {
       // Server returns url like /media/<file>; pass it as query to /trim
       const file = (data?.url || '').split('/').pop();
       if (!file) throw new Error('Respuesta inválida');
-      // Load trim page into <main> via HTMX; base will be skipped server-side for HX requests
+      // Ensure URL reflects media for future actions
+      const nextUrl = '/trim?media=' + encodeURIComponent(file);
       if (window.htmx) {
-        window.htmx.ajax('GET', '/trim?media=' + encodeURIComponent(file), { target: 'main', pushURL: true });
+        window.htmx.ajax('GET', nextUrl, { target: 'main' });
+        try { window.history.pushState({}, '', nextUrl); } catch {}
       } else {
-        window.location.href = '/trim?media=' + encodeURIComponent(file);
+        window.location.href = nextUrl;
       }
     } catch (err) {
       alert(err.message || 'Error preparando el medio');
@@ -354,6 +356,7 @@ function initMediaflowUI() {
     const startTimeInput = document.getElementById('startTime');
     const endTimeInput = document.getElementById('endTime');
     const playSegmentBtn = document.getElementById('playSegmentBtn');
+    const finishTrimBtn = document.getElementById('finishFromTrimBtn');
     if (!video || !ppBtn || !timeline) return;
 
     // On metadata, adapt container aspect-ratio to source to avoid overflow (portrait/landscape)
@@ -536,6 +539,35 @@ function initMediaflowUI() {
     }
     startTimeInput?.addEventListener('change', syncFromInputs);
     endTimeInput?.addEventListener('change', syncFromInputs);
+
+    // Download trimmed segment: submit a form to /api/trim
+    finishTrimBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      // Extract staged media file name from current page query (?media=<file>)
+      const params = new URLSearchParams(window.location.search);
+      let media = params.get('media');
+      // Fallback: derive from <video> src if URL lacks the param
+      if (!media) {
+        const src = (document.querySelector('#trimPlayer source')?.getAttribute('src')) || document.getElementById('trimPlayer')?.currentSrc || '';
+        if (src) media = src.split('/').pop();
+      }
+      if (!media) { alert('No hay medio preparado.'); return; }
+      const dur = video.duration || 0;
+      const start = selStart || 0;
+      const end = selEnd || dur;
+      if (!(end > start)) { alert('Rango inválido.'); return; }
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = '/api/trim';
+      const add = (n,v) => { const i = document.createElement('input'); i.type='hidden'; i.name=n; i.value=String(v); form.appendChild(i); };
+      add('media', media);
+      add('start', start.toFixed(3));
+      add('end', end.toFixed(3));
+      add('container', 'mp4');
+      document.body.appendChild(form);
+      form.submit();
+      setTimeout(() => form.remove(), 1000);
+    });
 
     // Initialize state
     setPlayIcon(!video.paused && !video.ended);

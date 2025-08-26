@@ -45,6 +45,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/formats", s.handleFormats)
 	s.mux.HandleFunc("/api/download", s.handleDownload)
 	s.mux.HandleFunc("/api/stage", s.handleStage)
+	s.mux.HandleFunc("/api/trim", s.handleTrimCut)
 	s.mux.HandleFunc("/media/", s.handleMedia)
 }
 
@@ -652,4 +653,96 @@ func contentTypeFor(container string) string {
 
 func isHTMX(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get("HX-Request"), "true")
+}
+
+// --- Trim cut API ---
+// handleTrimCut takes a staged media file and start/end seconds and returns the cut as attachment.
+// Form fields:
+// - media: required, staged file name (as from /trim?media=...)
+// - start: required, seconds (float)
+// - end: required, seconds (float)
+// - container: optional (default mp4)
+func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	mediaFile := filepath.Base(strings.TrimSpace(r.Form.Get("media")))
+	if mediaFile == "" {
+		http.Error(w, "media requerido", http.StatusBadRequest)
+		return
+	}
+	startStr := strings.TrimSpace(r.Form.Get("start"))
+	endStr := strings.TrimSpace(r.Form.Get("end"))
+	if startStr == "" || endStr == "" {
+		http.Error(w, "rango requerido", http.StatusBadRequest)
+		return
+	}
+	startSec, err1 := strconv.ParseFloat(startStr, 64)
+	endSec, err2 := strconv.ParseFloat(endStr, 64)
+	if err1 != nil || err2 != nil || endSec < startSec {
+		http.Error(w, "rango inválido", http.StatusBadRequest)
+		return
+	}
+	container := strings.TrimSpace(r.Form.Get("container"))
+	if container == "" {
+		container = "mp4"
+	}
+
+	inPath := filepath.Join(stagingRoot(), mediaFile)
+	if _, err := os.Stat(inPath); err != nil {
+		http.Error(w, "media no encontrado", http.StatusNotFound)
+		return
+	}
+
+	tmpDir, err := os.MkdirTemp("", "mediaflow-trim-*")
+	if err != nil {
+		log.Printf("tmp dir error: %v", err)
+		http.Error(w, "no se pudo preparar recorte", http.StatusInternalServerError)
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+
+	ts := time.Now().Format("20060102-150405")
+	outName := fmt.Sprintf("mediaflow-cut-%s.%s", ts, container)
+	outPath := filepath.Join(tmpDir, outName)
+
+	// Use -ss fast-seek before -i, -t for length; try stream copy
+	length := endSec - startSec
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
+	defer cancel()
+	args := []string{
+		"-hide_banner", "-y",
+		"-ss", fmt.Sprintf("%.3f", startSec),
+		"-i", inPath,
+		"-t", fmt.Sprintf("%.3f", length),
+		"-c", "copy",
+		outPath,
+	}
+	log.Printf("/api/trim ffmpeg %v", args)
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	if stderr, err := cmd.StderrPipe(); err == nil {
+		go io.Copy(logWriter{"ffmpeg"}, stderr)
+	}
+	if err := cmd.Run(); err != nil {
+		log.Printf("ffmpeg trim error: %v", err)
+		http.Error(w, "falló el recorte", http.StatusBadRequest)
+		return
+	}
+
+	f, err := os.Open(outPath)
+	if err != nil {
+		log.Printf("open trim output error: %v", err)
+		http.Error(w, "no se pudo abrir el archivo", http.StatusInternalServerError)
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", contentTypeFor(container))
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", outName))
+	http.ServeContent(w, r, outName, time.Now(), f)
 }
