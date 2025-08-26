@@ -21,7 +21,7 @@
 {{ if $formats }}
   {{ range $i, $f := $formats }}
     <tr data-kind="{{$f.Kind}}" data-id="{{$f.ID}}">
-      <td class="td-radio"><input type="radio" name="select-{{$f.Kind}}" value="{{$f.ID}}" data-id="{{$f.ID}}" /></td>
+      <td class="td-radio"><input type="radio" name="select-{{$f.Kind}}" value="{{$f.ID}}" data-id="{{$f.ID}}"{{ if and (eq $f.Kind "audio") (eq $f.ID $.BestAudioID) }} checked{{ end }}{{ if and (ne $f.Kind "audio") (eq $f.ID $.BestVideoID) }} checked{{ end }} /></td>
       <td class="col-id">{{ $f.ID }}</td>
       <td>{{ $f.Ext }}</td>
       <td>{{ $f.Resolution }}{{ if $f.FPS }} @ {{ $f.FPS }}{{ end }}{{ if $f.Channels }} ch {{ $f.Channels }}{{ end }}</td>

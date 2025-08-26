@@ -78,6 +78,10 @@ function initMediaflowUI() {
     const target = e?.detail?.target || e?.detail?.elt;
     if (target && (target.id === 'formatsBody' || target.closest?.('#formatsBody'))) {
       revealResults();
+      // Default to collapsed view and refresh summary
+      setCollapsed(true);
+      updateSummary();
+      updateSummaryVisibilityForMode();
     }
   });
 
@@ -120,7 +124,117 @@ function initMediaflowUI() {
     if (mode === 'all') document.getElementById('filterAll')?.classList.add('active');
     if (mode === 'video') document.getElementById('filterVideo')?.classList.add('active');
     if (mode === 'audio') document.getElementById('filterAudio')?.classList.add('active');
+
+    // Also adjust summary rows to reflect current tab
+    updateSummaryVisibilityForMode();
   });
+
+  // Collapse toggle button
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest && e.target.closest('#toggleListBtn');
+    if (!btn) return;
+    e.preventDefault();
+    const isCollapsed = isCurrentlyCollapsed();
+    setCollapsed(!isCollapsed);
+  });
+
+  // Update summary when user changes selection (broad compatibility)
+  function maybeUpdateSummaryFromEvent(e) {
+    const el = e.target && (e.target.matches?.('input[type="radio"]') ? e.target : e.target.closest?.('input[type="radio"]'));
+    if (!el) return;
+    if (!el.closest || !el.closest('#formatsBody')) return;
+    // In some browsers radio state settles after click; queue microtask
+    queueMicrotask(updateSummary);
+  }
+  document.addEventListener('change', maybeUpdateSummaryFromEvent);
+  document.addEventListener('input', maybeUpdateSummaryFromEvent);
+  document.addEventListener('click', maybeUpdateSummaryFromEvent);
+
+  function isCurrentlyCollapsed() {
+    const wrap = document.getElementById('formatsTableWrap');
+    if (!wrap) return true;
+    return wrap.style.display === 'none' || wrap.offsetParent === null;
+  }
+
+  function setCollapsed(collapsed) {
+    const wrap = document.getElementById('formatsTableWrap');
+    const summary = document.getElementById('formatsSummary');
+    const btn = document.getElementById('toggleListBtn');
+    if (wrap) wrap.style.display = collapsed ? 'none' : '';
+    if (summary) summary.style.display = '';
+    if (btn) btn.textContent = collapsed ? 'Mostrar todos' : 'Ocultar lista';
+  }
+
+  function getCurrentMode() {
+    const all = document.getElementById('filterAll');
+    const vid = document.getElementById('filterVideo');
+    const aud = document.getElementById('filterAudio');
+    if (vid && vid.classList.contains('active')) return 'video';
+    if (aud && aud.classList.contains('active')) return 'audio';
+    return 'all';
+  }
+
+  function updateSummaryVisibilityForMode() {
+    const mode = getCurrentMode();
+    const rows = document.querySelectorAll('#summaryBody .summary-row');
+    rows.forEach((tr) => {
+      const kind = tr.getAttribute('data-kind');
+      tr.style.display = '';
+      if (mode === 'video' && kind === 'audio') tr.style.display = 'none';
+      if (mode === 'audio' && kind !== 'audio') tr.style.display = 'none';
+    });
+  }
+
+  function updateSummary() {
+    const body = document.getElementById('summaryBody');
+    if (!body) return;
+    const audioText = summaryForKind('audio');
+    const videoText = summaryForKind('video');
+    const audioCell = body.querySelector('.summary-cell[data-kind="audio"]');
+    const videoCell = body.querySelector('.summary-cell[data-kind="video"]');
+    if (audioCell) audioCell.textContent = audioText || 'No seleccionado';
+    if (videoCell) videoCell.textContent = videoText || 'No seleccionado';
+  }
+
+  function summaryForKind(kind) {
+    const checked = getCheckedRadioForKind(kind);
+    if (!checked) return '';
+    const tr = checked.closest('tr');
+    if (!tr) return '';
+    const tds = tr.querySelectorAll('td');
+    // Columns: [radio, id, ext, resolution, filesize, tbr, proto, vcodec, vbr, acodec, abr, asr, info]
+    const id = (tds[1]?.textContent || '').trim();
+    const ext = (tds[2]?.textContent || '').trim();
+    const res = (tds[3]?.textContent || '').trim();
+    const size = (tds[4]?.textContent || '').trim();
+    const tbr = (tds[5]?.textContent || '').trim();
+    const vcodec = (tds[7]?.textContent || '').trim();
+    const acodec = (tds[9]?.textContent || '').trim();
+    const abr = (tds[10]?.textContent || '').trim();
+    const asr = (tds[11]?.textContent || '').trim();
+    const info = (tds[12]?.textContent || '').trim();
+
+    if (kind === 'audio') {
+      const rate = abr || tbr;
+      const parts = [id, ext, acodec, rate, asr, size];
+      // Include language/note if present
+      if (info) parts.push(info);
+      return parts.filter(Boolean).join(' · ');
+    }
+    const parts = [id, ext, res, vcodec, tbr, size];
+    return parts.filter(Boolean).join(' · ');
+  }
+
+  function getCheckedRadioForKind(kind) {
+    if (kind === 'video') {
+      const vid = document.querySelector('#formatsBody input[name="select-video"]:checked');
+      if (vid) return vid;
+      const av = document.querySelector('#formatsBody input[name="select-av"]:checked');
+      if (av) return av;
+      return null;
+    }
+    return document.querySelector('#formatsBody input[name="select-' + kind + '"]:checked');
+  }
 }
 
 if (document.readyState === 'loading') {

@@ -26,7 +26,30 @@
           <button id="filterAudio">Audio</button>
           <button id="toggleFormatIds" title="Mostrar/Ocultar ID">IDs</button>
         </div>
-        <div class="table-wrap" role="region" aria-label="Formatos disponibles">
+        <div style="margin:8px 0; display:flex; justify-content:flex-end;">
+          <button class="btn" id="toggleListBtn">Mostrar todos</button>
+        </div>
+        <div id="formatsSummary" class="table-wrap" role="region" aria-label="Selección actual" style="display:none;">
+          <table id="summaryTable">
+            <thead>
+              <tr>
+                <th>Tipo</th>
+                <th>Selección</th>
+              </tr>
+            </thead>
+            <tbody id="summaryBody">
+              <tr class="summary-row" data-kind="audio">
+                <td>Audio</td>
+                <td class="summary-cell" data-kind="audio">No seleccionado</td>
+              </tr>
+              <tr class="summary-row" data-kind="video">
+                <td>Video</td>
+                <td class="summary-cell" data-kind="video">No seleccionado</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div id="formatsTableWrap" class="table-wrap" role="region" aria-label="Formatos disponibles">
           <table id="formatsTable">
             <thead>
               <tr>

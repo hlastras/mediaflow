@@ -153,7 +153,9 @@ type formatVM struct {
 }
 
 type formatsViewData struct {
-	Formats []formatVM
+	Formats     []formatVM
+	BestAudioID string
+	BestVideoID string
 }
 
 func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +231,9 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 
 	// Apply ordering only (filtering disabled for now)
 	sorted := NewFormatSorter().Sort(vms)
-	data := formatsViewData{Formats: sorted}
+	// Compute best selections for convenience in UI
+	bestAudio, bestVideo := computeBestIDs(sorted)
+	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo}
 	t := s.templates["home"]
 	if err := t.ExecuteTemplate(w, "formats_tbody", data); err != nil {
 		log.Printf("template render formats: %v", err)
@@ -347,4 +351,65 @@ func humanBytes(n int64) string {
 	default:
 		return fmt.Sprintf("%dB", n)
 	}
+}
+
+// --- Best selection helpers ---
+
+func computeBestIDs(items []formatVM) (bestAudioID, bestVideoID string) {
+	bestAudioID = bestAudio(items)
+	// Prefer pure video; fall back to av if no video-only is present
+	if id := bestVideo(items, "video"); id != "" {
+		bestVideoID = id
+	} else {
+		bestVideoID = bestVideo(items, "av")
+	}
+	return
+}
+
+func bestAudio(items []formatVM) string {
+	bestIdx := -1
+	bestRate := -1
+	for i, it := range items {
+		if it.Kind != "audio" {
+			continue
+		}
+		r := audioRate(it)
+		if r > bestRate {
+			bestRate = r
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return items[bestIdx].ID
+	}
+	return ""
+}
+
+func bestVideo(items []formatVM, kind string) string {
+	bestIdx := -1
+	bestArea := -1
+	bestTbr := -1
+	bestFps := -1
+	for i, it := range items {
+		if it.Kind != kind {
+			continue
+		}
+		w, h := parseResolution(it.Resolution)
+		area := w * h
+		tbr := parseRate(it.TBR)
+		fps := parseFPSInt(it.FPS)
+		if area > bestArea ||
+			(area == bestArea && tbr > bestTbr) ||
+			(area == bestArea && tbr == bestTbr && fps > bestFps) ||
+			(area == bestArea && tbr == bestTbr && fps == bestFps && (bestIdx == -1 || it.ID < items[bestIdx].ID)) {
+			bestIdx = i
+			bestArea = area
+			bestTbr = tbr
+			bestFps = fps
+		}
+	}
+	if bestIdx >= 0 {
+		return items[bestIdx].ID
+	}
+	return ""
 }
