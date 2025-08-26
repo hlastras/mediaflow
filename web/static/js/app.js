@@ -348,6 +348,12 @@ function initMediaflowUI() {
     const ppIcon = document.getElementById('ppIcon');
     const timeline = document.getElementById('timeline');
     const progress = document.getElementById('tlProgress');
+    const seg = document.getElementById('segment');
+    const handleStart = document.getElementById('handleStart');
+    const handleEnd = document.getElementById('handleEnd');
+    const startTimeInput = document.getElementById('startTime');
+    const endTimeInput = document.getElementById('endTime');
+    const playSegmentBtn = document.getElementById('playSegmentBtn');
     if (!video || !ppBtn || !timeline) return;
 
     // On metadata, adapt container aspect-ratio to source to avoid overflow (portrait/landscape)
@@ -395,10 +401,141 @@ function initMediaflowUI() {
     timeline.addEventListener('click', seekFromEvent);
 
     // Update progress bar
+    let isSegmentPlaying = false;
     video.addEventListener('timeupdate', () => {
-      if (!progress || !video.duration) return;
-      progress.style.width = (video.currentTime / video.duration) * 100 + '%';
+      if (progress && video.duration) {
+        progress.style.width = (video.currentTime / video.duration) * 100 + '%';
+      }
+      // Stop exactly at segment end when in segment mode
+      if (isSegmentPlaying && video.duration) {
+        if (video.currentTime >= selEnd - 0.02) { // 20ms tolerance
+          video.pause();
+          video.currentTime = selEnd;
+          isSegmentPlaying = false;
+        }
+      }
     });
+
+    // --- Trim selection state ---
+    let selStart = 0; // seconds
+    let selEnd = 0;   // seconds (init to 0, set to duration on metadata)
+
+    function secondsToInput(v) {
+      // mm:ss:ms (3-digit ms)
+      const sign = v < 0 ? '-' : '';
+      v = Math.max(0, Math.abs(v));
+      const m = Math.floor(v / 60);
+      const s = Math.floor(v % 60);
+      const ms = Math.floor((v - Math.floor(v)) * 1000);
+      const pad = (n, p=2) => String(n).padStart(p, '0');
+      return `${sign}${pad(m)}:${pad(s)}:${pad(ms,3)}`;
+    }
+
+    function inputToSeconds(text) {
+      // Accept mm:ss:ms or hh:mm:ss.ms gracefully
+      const t = String(text || '').trim();
+      if (!t) return 0;
+      if (t.includes(':')) {
+        const parts = t.split(':');
+        if (parts.length === 3) {
+          const mm = parseInt(parts[0], 10) || 0;
+          const ss = parseInt(parts[1], 10) || 0;
+          const ms = parseInt(parts[2], 10) || 0;
+          return mm * 60 + ss + (ms / 1000);
+        }
+        if (parts.length === 2) {
+          const mm = parseInt(parts[0], 10) || 0;
+          const ss = parseFloat(parts[1]) || 0;
+          return mm * 60 + ss;
+        }
+      }
+      // seconds float fallback
+      return parseFloat(t) || 0;
+    }
+
+    function clampSelection() {
+      const dur = Number.isFinite(video.duration) ? video.duration : 0;
+      selStart = Math.max(0, Math.min(selStart, dur));
+      selEnd = Math.max(selStart, Math.min(selEnd, dur));
+    }
+
+    function updateSegmentUI() {
+      const dur = video.duration || 0;
+      const leftPct = dur ? (selStart / dur) * 100 : 0;
+      const rightPct = dur ? (100 - (selEnd / dur) * 100) : 0;
+      if (seg) {
+        seg.style.left = leftPct + '%';
+        seg.style.right = rightPct + '%';
+      }
+      if (handleStart) handleStart.style.left = leftPct + '%';
+      if (handleEnd) handleEnd.style.right = rightPct + '%';
+    }
+
+    function updateInputsFromSelection() {
+      if (startTimeInput) startTimeInput.value = secondsToInput(selStart);
+      if (endTimeInput) endTimeInput.value = secondsToInput(selEnd);
+    }
+
+    function setSelection(startSec, endSec) {
+      selStart = startSec;
+      selEnd = endSec;
+      clampSelection();
+      updateSegmentUI();
+      updateInputsFromSelection();
+    }
+
+    // Default full range on metadata
+    function initFullSelection() {
+      const dur = video.duration || 0;
+      if (dur > 0) setSelection(0, dur);
+    }
+    if (video.readyState >= 1) initFullSelection();
+    video.addEventListener('loadedmetadata', initFullSelection);
+
+    // Buttons: Corte Inicial/Final
+    if (document.getElementById('markStartBtn')) {
+      document.getElementById('markStartBtn').addEventListener('click', (e) => {
+        e.preventDefault();
+        setSelection(video.currentTime || 0, selEnd || (video.duration || 0));
+      });
+    }
+    if (document.getElementById('markEndBtn')) {
+      document.getElementById('markEndBtn').addEventListener('click', (e) => {
+        e.preventDefault();
+        const dur = video.duration || 0;
+        const end = Math.max(video.currentTime || 0, selStart);
+        setSelection(selStart, end > 0 ? end : dur);
+      });
+    }
+
+    // Button: Reproducir Corte (toggle)
+    playSegmentBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      const dur = video.duration || 0;
+      if (dur <= 0) return;
+      // If currently playing within the segment, toggle to pause
+      if (!video.paused && video.currentTime >= selStart - 0.02 && video.currentTime <= selEnd + 0.02 && isSegmentPlaying) {
+        video.pause();
+        isSegmentPlaying = false;
+        return;
+      }
+      // Start segment playback from selStart
+      isSegmentPlaying = true;
+      video.currentTime = Math.min(Math.max(selStart, 0), dur);
+      video.play();
+    });
+
+    // Inputs: manual precision
+    function syncFromInputs() {
+      const dur = video.duration || 0;
+      const s = inputToSeconds(startTimeInput?.value);
+      const e = inputToSeconds(endTimeInput?.value);
+      const start = Number.isFinite(s) ? s : 0;
+      const end = Number.isFinite(e) && e > 0 ? e : dur;
+      setSelection(start, end);
+    }
+    startTimeInput?.addEventListener('change', syncFromInputs);
+    endTimeInput?.addEventListener('change', syncFromInputs);
 
     // Initialize state
     setPlayIcon(!video.paused && !video.ended);
