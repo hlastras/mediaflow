@@ -1,3 +1,5 @@
+.col-id { display: none; color: var(--role-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+.show-format-ids .col-id { display: table-cell; }
 /* Extracted layout and components from inline styles */
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; }

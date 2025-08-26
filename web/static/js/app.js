@@ -67,6 +67,60 @@ function initMediaflowUI() {
       setMode('url');
     }
   });
+
+  // HTMX integration for formats results: show results area and simple filters
+  function revealResults() {
+    const area = document.getElementById('resultsArea');
+    if (area) area.style.display = '';
+  }
+
+  document.body.addEventListener('htmx:afterOnLoad', (e) => {
+    const target = e?.detail?.target || e?.detail?.elt;
+    if (target && (target.id === 'formatsBody' || target.closest?.('#formatsBody'))) {
+      revealResults();
+    }
+  });
+
+  // Show/hide indicator manually in case hx-indicator isn't enough
+  document.body.addEventListener('htmx:beforeRequest', (e) => {
+    const indicator = document.getElementById('processState');
+    if (indicator) indicator.style.display = '';
+  });
+  document.body.addEventListener('htmx:afterRequest', (e) => {
+    const indicator = document.getElementById('processState');
+    if (indicator) indicator.style.display = 'none';
+  });
+
+  // Filters: All / Video / Audio
+  document.addEventListener('click', (e) => {
+    const idToggle = e.target && e.target.closest && e.target.closest('#toggleFormatIds');
+    if (idToggle) {
+      e.preventDefault();
+      const table = document.getElementById('formatsTable');
+      if (table) table.classList.toggle('show-format-ids');
+      return;
+    }
+    const btnAll = e.target && e.target.closest && e.target.closest('#filterAll');
+    const btnVideo = e.target && e.target.closest && e.target.closest('#filterVideo');
+    const btnAudio = e.target && e.target.closest && e.target.closest('#filterAudio');
+    if (!btnAll && !btnVideo && !btnAudio) return;
+    e.preventDefault();
+    const rows = document.querySelectorAll('#formatsBody tr');
+    let mode = 'all';
+    if (btnVideo) mode = 'video';
+    if (btnAudio) mode = 'audio';
+    rows.forEach((tr) => {
+      const kind = tr.getAttribute('data-kind');
+      tr.style.display = '';
+      if (mode === 'video' && kind === 'audio') tr.style.display = 'none';
+      if (mode === 'audio' && kind !== 'audio') tr.style.display = 'none';
+    });
+    const g = document.querySelectorAll('.segmented button');
+    g.forEach((b) => b.classList.remove('active'));
+    if (mode === 'all') document.getElementById('filterAll')?.classList.add('active');
+    if (mode === 'video') document.getElementById('filterVideo')?.classList.add('active');
+    if (mode === 'audio') document.getElementById('filterAudio')?.classList.add('active');
+  });
 }
 
 if (document.readyState === 'loading') {

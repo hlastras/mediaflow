@@ -1,10 +1,17 @@
 package httpserver
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"html/template"
 	"log"
 	"net/http"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 )
 
 type Server struct {
@@ -31,6 +38,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/static/", http.StripPrefix("/static/", s.staticFS))
 	s.mux.HandleFunc("/", s.handleHome)
 	s.mux.HandleFunc("/trim", s.handleTrim)
+	s.mux.HandleFunc("/api/formats", s.handleFormats)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -95,5 +103,248 @@ func mustBuildTemplates(base string) map[string]*template.Template {
 	return map[string]*template.Template{
 		"home": homeT,
 		"trim": trimT,
+	}
+}
+
+// --- Formats API ---
+
+type ytDlpResult struct {
+	Formats []ytDlpFormat `json:"formats"`
+	Entries []ytDlpResult `json:"entries"`
+}
+
+type ytDlpFormat struct {
+	FormatID       string  `json:"format_id"`
+	Ext            string  `json:"ext"`
+	Width          int     `json:"width"`
+	Height         int     `json:"height"`
+	Resolution     string  `json:"resolution"`
+	FPS            float64 `json:"fps"`
+	AudioChannels  int     `json:"audio_channels"`
+	Filesize       int64   `json:"filesize"`
+	FilesizeApprox int64   `json:"filesize_approx"`
+	TBR            float64 `json:"tbr"`
+	Protocol       string  `json:"protocol"`
+	VCodec         string  `json:"vcodec"`
+	ACodec         string  `json:"acodec"`
+	VBR            float64 `json:"vbr"`
+	ABR            float64 `json:"abr"`
+	ASR            int     `json:"asr"`
+	FormatNote     string  `json:"format_note"`
+	Language       string  `json:"language"`
+}
+
+type formatVM struct {
+	ID         string
+	Ext        string
+	Resolution string
+	FPS        string
+	Channels   string
+	FileSize   string
+	TBR        string
+	Protocol   string
+	VCodec     string
+	VBR        string
+	ACodec     string
+	ABR        string
+	ASR        string
+	Info       string
+	Kind       string // audio | video | av | unknown
+}
+
+type formatsViewData struct {
+	Formats []formatVM
+}
+
+func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	url := strings.TrimSpace(r.Form.Get("url"))
+	if url == "" {
+		http.Error(w, "url requerida", http.StatusBadRequest)
+		return
+	}
+
+	start := time.Now()
+	log.Printf("/api/formats start url=%q", url)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "yt-dlp", "-J", url)
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+			log.Printf("yt-dlp error: %s", string(ee.Stderr))
+		} else {
+			log.Printf("yt-dlp error: %v", err)
+		}
+		http.Error(w, "No se pudo obtener formatos", http.StatusBadRequest)
+		log.Printf("/api/formats fail url=%q dur=%s", url, time.Since(start))
+		return
+	}
+
+	result := ytDlpResult{}
+	if err := json.Unmarshal(out, &result); err != nil {
+		log.Printf("json parse error: %v", err)
+		http.Error(w, "Respuesta inválida de yt-dlp", http.StatusBadRequest)
+		return
+	}
+
+	if len(result.Formats) == 0 && len(result.Entries) > 0 {
+		for _, e := range result.Entries {
+			if len(e.Formats) > 0 {
+				result = e
+				break
+			}
+		}
+	}
+
+	vms := make([]formatVM, 0, len(result.Formats))
+	for _, f := range result.Formats {
+		vm := formatVM{
+			ID:         f.FormatID,
+			Ext:        f.Ext,
+			Resolution: computeResolution(f),
+			FPS:        formatFPS(f.FPS),
+			Channels:   formatChannels(f.AudioChannels),
+			FileSize:   formatFileSize(f.Filesize, f.FilesizeApprox),
+			TBR:        formatRateK(f.TBR),
+			Protocol:   f.Protocol,
+			VCodec:     emptyIfNone(f.VCodec),
+			VBR:        formatRateK(f.VBR),
+			ACodec:     emptyIfNone(f.ACodec),
+			ABR:        formatRateK(f.ABR),
+			ASR:        formatASR(f.ASR),
+			Info:       buildInfo(f),
+			Kind:       inferKind(f),
+		}
+		vms = append(vms, vm)
+	}
+
+	// Apply ordering only (filtering disabled for now)
+	sorted := NewFormatSorter().Sort(vms)
+	data := formatsViewData{Formats: sorted}
+	t := s.templates["home"]
+	if err := t.ExecuteTemplate(w, "formats_tbody", data); err != nil {
+		log.Printf("template render formats: %v", err)
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+
+	log.Printf("/api/formats ok url=%q dur=%s formats=%d (raw=%d)", url, time.Since(start), len(sorted), len(vms))
+}
+
+func computeResolution(f ytDlpFormat) string {
+	if isNone(f.VCodec) && !isNone(f.ACodec) {
+		return "audio only"
+	}
+	if f.Width > 0 && f.Height > 0 {
+		return fmt.Sprintf("%dx%d", f.Width, f.Height)
+	}
+	if strings.TrimSpace(f.Resolution) != "" {
+		return f.Resolution
+	}
+	return ""
+}
+
+func formatFPS(fps float64) string {
+	if fps <= 0 {
+		return ""
+	}
+	if fps == float64(int(fps)) {
+		return strconv.Itoa(int(fps))
+	}
+	return strconv.FormatFloat(fps, 'f', 2, 64)
+}
+
+func formatChannels(ch int) string {
+	if ch <= 0 {
+		return ""
+	}
+	return strconv.Itoa(ch)
+}
+
+func formatFileSize(exact, approx int64) string {
+	if exact > 0 {
+		return humanBytes(exact)
+	}
+	if approx > 0 {
+		return "~" + humanBytes(approx)
+	}
+	return ""
+}
+
+func formatRateK(v float64) string {
+	if v <= 0 {
+		return ""
+	}
+	return strconv.Itoa(int(v)) + "k"
+}
+
+func formatASR(v int) string {
+	if v <= 0 {
+		return ""
+	}
+	return strconv.Itoa(v)
+}
+
+func buildInfo(f ytDlpFormat) string {
+	parts := make([]string, 0, 3)
+	if f.Language != "" {
+		parts = append(parts, "["+f.Language+"]")
+	}
+	if f.FormatNote != "" {
+		parts = append(parts, f.FormatNote)
+	}
+	return strings.Join(parts, " ")
+}
+
+func inferKind(f ytDlpFormat) string {
+	vNone := isNone(f.VCodec)
+	aNone := isNone(f.ACodec)
+	switch {
+	case vNone && !aNone:
+		return "audio"
+	case !vNone && aNone:
+		return "video"
+	case !vNone && !aNone:
+		return "av"
+	default:
+		return "unknown"
+	}
+}
+
+func isNone(s string) bool {
+	return strings.TrimSpace(strings.ToLower(s)) == "none" || strings.TrimSpace(s) == ""
+}
+
+func emptyIfNone(s string) string {
+	if isNone(s) {
+		return ""
+	}
+	return s
+}
+
+func humanBytes(n int64) string {
+	const (
+		kb = 1024
+		mb = 1024 * kb
+		gb = 1024 * mb
+	)
+	switch {
+	case n >= gb:
+		return fmt.Sprintf("%.2fGiB", float64(n)/float64(gb))
+	case n >= mb:
+		return fmt.Sprintf("%.2fMiB", float64(n)/float64(mb))
+	case n >= kb:
+		return fmt.Sprintf("%.2fKiB", float64(n)/float64(kb))
+	default:
+		return fmt.Sprintf("%dB", n)
 	}
 }

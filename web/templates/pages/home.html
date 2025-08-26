@@ -11,10 +11,10 @@
     </div>
 
     <div id="modeUrl" class="mode">
-      <div class="row inline">
-        <input id="urlInput" class="input" placeholder="Pega enlace de YouTube, Twitter, Instagram, Vimeo…" />
-        <button class="btn primary" id="processBtn">Procesar</button>
-      </div>
+      <form class="row inline" hx-post="/api/formats" hx-target="#formatsBody" hx-swap="innerHTML" hx-indicator="#processState" hx-push-url="false">
+        <input id="urlInput" name="url" class="input" placeholder="Pega enlace de YouTube, Twitter, Instagram, Vimeo…" />
+        <button type="submit" class="btn primary" id="processBtn">Procesar</button>
+      </form>
 
       <div id="processState" style="display:none; margin-top:12px;" class="help"><span class="spinner"></span> Analizando formatos…</div>
       <div id="processError" style="display:none; margin-top:12px;" class="alert">URL no válida. Revisa e inténtalo de nuevo.</div>
@@ -24,25 +24,28 @@
           <button class="active" id="filterAll">Todo</button>
           <button id="filterVideo">Video</button>
           <button id="filterAudio">Audio</button>
+          <button id="toggleFormatIds" title="Mostrar/Ocultar ID">IDs</button>
         </div>
         <div class="table-wrap" role="region" aria-label="Formatos disponibles">
           <table id="formatsTable">
             <thead>
               <tr>
                 <th class="td-radio">Elegir</th>
+                <th class="col-id">ID</th>
                 <th>Tipo</th>
                 <th>Resolución</th>
                 <th>Filesize</th>
                 <th>TBR</th>
                 <th>Proto</th>
-                <th>Codec</th>
+                <th>VCodec</th>
                 <th>VBR</th>
+                <th>ACodec</th>
                 <th>ABR</th>
                 <th>ASR</th>
                 <th>Info</th>
               </tr>
             </thead>
-            <tbody id="formatsBody"></tbody>
+            <tbody id="formatsBody"><tr><td colspan="13" class="help">Sin resultados todavía. Pega una URL y pulsa Procesar.</td></tr></tbody>
           </table>
         </div>
       </div>

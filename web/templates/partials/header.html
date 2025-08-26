@@ -15,3 +15,28 @@
 </header>
 {{ end }}
 
+{{ define "formats_tbody" }}
+{{/* Renders rows for formats; expects .Formats */}}
+{{ $formats := .Formats }}
+{{ if $formats }}
+  {{ range $i, $f := $formats }}
+    <tr data-kind="{{$f.Kind}}" data-id="{{$f.ID}}">
+      <td class="td-radio"><input type="radio" name="select-{{$f.Kind}}" value="{{$f.ID}}" data-id="{{$f.ID}}" /></td>
+      <td class="col-id">{{ $f.ID }}</td>
+      <td>{{ $f.Ext }}</td>
+      <td>{{ $f.Resolution }}{{ if $f.FPS }} @ {{ $f.FPS }}{{ end }}{{ if $f.Channels }} ch {{ $f.Channels }}{{ end }}</td>
+      <td>{{ $f.FileSize }}</td>
+      <td>{{ $f.TBR }}</td>
+      <td>{{ $f.Protocol }}</td>
+      <td>{{ $f.VCodec }}</td>
+      <td>{{ $f.VBR }}</td>
+      <td>{{ $f.ACodec }}</td>
+      <td>{{ $f.ABR }}</td>
+      <td>{{ $f.ASR }}</td>
+      <td>{{ $f.Info }}</td>
+    </tr>
+  {{ end }}
+{{ else }}
+  <tr><td colspan="13" class="help">Sin resultados todavía. Pega una URL y pulsa Procesar.</td></tr>
+{{ end }}
+{{ end }}
