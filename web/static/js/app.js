@@ -66,6 +66,7 @@ function initMediaflowUI() {
     if (document.getElementById('modeUrl') || document.getElementById('modeUpload')) {
       setMode('url');
     }
+    initTrimBindings();
   });
 
   // HTMX integration for formats results: show results area and simple filters
@@ -285,6 +286,127 @@ function initMediaflowUI() {
   }
 
   document.addEventListener('click', handleFinishClick);
+
+  // --- Stage for Trim wiring ---
+  async function handleGoTrimClick(e) {
+    const btn = e.target && e.target.closest && e.target.closest('#goTrimBtn');
+    if (!btn) return;
+    if (!document.getElementById('formatsBody')) return;
+    e.preventDefault();
+
+    const urlInput = document.getElementById('urlInput');
+    const urlVal = (urlInput?.value || '').trim();
+    if (!urlVal) { alert('Introduce una URL válida.'); return; }
+
+    const mode = getCurrentMode();
+    const pickedVideo = getCheckedRadioForKind('video');
+    const pickedAudio = getCheckedRadioForKind('audio');
+
+    let formData = new URLSearchParams();
+    formData.set('url', urlVal);
+    formData.set('container', 'mp4');
+    if (mode === 'all') {
+      if (!pickedVideo || !pickedAudio) { alert('En la pestaña Todo, selecciona Video y Audio.'); return; }
+      formData.set('video_id', pickedVideo.value);
+      formData.set('audio_id', pickedAudio.value);
+    } else if (mode === 'video') {
+      if (!pickedVideo) { alert('Selecciona un formato de Video.'); return; }
+      formData.set('format_id', pickedVideo.value);
+    } else {
+      if (!pickedAudio) { alert('Selecciona un formato de Audio.'); return; }
+      formData.set('format_id', pickedAudio.value);
+    }
+
+    const go = confirm('Preparar el medio para cortar (puede tardar). ¿Continuar?');
+    if (!go) return;
+
+    try {
+      const resp = await fetch('/api/stage', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: formData.toString() });
+      if (!resp.ok) throw new Error('No se pudo preparar el medio');
+      const data = await resp.json();
+      // Server returns url like /media/<file>; pass it as query to /trim
+      const file = (data?.url || '').split('/').pop();
+      if (!file) throw new Error('Respuesta inválida');
+      // Load trim page into <main> via HTMX; base will be skipped server-side for HX requests
+      if (window.htmx) {
+        window.htmx.ajax('GET', '/trim?media=' + encodeURIComponent(file), { target: 'main', pushURL: true });
+      } else {
+        window.location.href = '/trim?media=' + encodeURIComponent(file);
+      }
+    } catch (err) {
+      alert(err.message || 'Error preparando el medio');
+    }
+  }
+
+  document.addEventListener('click', handleGoTrimClick);
+
+  // --- Trim player custom controls ---
+  function initTrimBindings() {
+    const video = document.getElementById('trimPlayer');
+    const playerBox = document.getElementById('playerBox');
+    const ppBtn = document.getElementById('ppBtn');
+    const ppIcon = document.getElementById('ppIcon');
+    const timeline = document.getElementById('timeline');
+    const progress = document.getElementById('tlProgress');
+    if (!video || !ppBtn || !timeline) return;
+
+    // On metadata, adapt container aspect-ratio to source to avoid overflow (portrait/landscape)
+    function applyAspectFromVideo() {
+      if (!playerBox || !video.videoWidth || !video.videoHeight) return;
+      const ar = video.videoWidth / video.videoHeight; // e.g., 1.777 for 16:9, <1 for portrait
+      // Clamp to prevent extreme heights
+      playerBox.style.aspectRatio = ar ? String(ar) : '16 / 9';
+      playerBox.style.maxHeight = '50vh';
+    }
+    if (video.readyState >= 1) applyAspectFromVideo();
+    video.addEventListener('loadedmetadata', applyAspectFromVideo);
+
+    // Update play/pause icon
+    function setPlayIcon(isPlaying) {
+      if (!ppIcon) return;
+      if (isPlaying) {
+        ppIcon.setAttribute('viewBox', '0 0 24 24');
+        ppIcon.innerHTML = '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>';
+      } else {
+        ppIcon.setAttribute('viewBox', '0 0 24 24');
+        ppIcon.innerHTML = '<path d="M8 5v14l11-7z"/>';
+      }
+    }
+
+    // Toggle play/pause
+    ppBtn.onclick = function () {
+      if (video.paused) {
+        video.play();
+      } else {
+        video.pause();
+      }
+    };
+    video.addEventListener('play', () => setPlayIcon(true));
+    video.addEventListener('pause', () => setPlayIcon(false));
+
+    // Timeline click-to-seek
+    function seekFromEvent(ev) {
+      if (!video.duration || !Number.isFinite(video.duration)) return;
+      const rect = timeline.getBoundingClientRect();
+      const x = Math.min(Math.max(ev.clientX - rect.left, 0), rect.width);
+      const ratio = x / rect.width;
+      video.currentTime = ratio * video.duration;
+    }
+    timeline.addEventListener('click', seekFromEvent);
+
+    // Update progress bar
+    video.addEventListener('timeupdate', () => {
+      if (!progress || !video.duration) return;
+      progress.style.width = (video.currentTime / video.duration) * 100 + '%';
+    });
+
+    // Initialize state
+    setPlayIcon(!video.paused && !video.ended);
+    if (progress && video.duration) progress.style.width = (video.currentTime / video.duration) * 100 + '%';
+  }
+
+  // Initialize trim bindings on first load if already on /trim
+  initTrimBindings();
 }
 
 if (document.readyState === 'loading') {

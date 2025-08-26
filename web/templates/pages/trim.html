@@ -7,13 +7,20 @@
   <div class="section">
     <div class="player-shell">
       <div class="player-box" id="playerBox">
-        <div class="big-play">Player (demo)</div>
+        {{ if .MediaURL }}
+        <video id="trimPlayer" preload="metadata">
+          <source src="{{ .MediaURL }}" type="video/mp4" />
+        </video>
+        {{ else }}
+        <div class="big-play">Carga un medio desde la pantalla anterior</div>
+        {{ end }}
       </div>
       <div class="timeline-row">
         <button class="pp-btn" id="ppBtn" aria-label="Play">
           <svg id="ppIcon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
         </button>
         <div class="timeline" id="timeline">
+          <div class="tl-progress" id="tlProgress"></div>
           <div class="tl-segment" id="segment" style="left: 8%; right: 24%;"></div>
           <div class="handle start" id="handleStart" style="left: 8%;"></div>
           <div class="handle end" id="handleEnd" style="right: 24%;"></div>

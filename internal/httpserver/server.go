@@ -2,6 +2,8 @@ package httpserver
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -42,6 +44,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/trim", s.handleTrim)
 	s.mux.HandleFunc("/api/formats", s.handleFormats)
 	s.mux.HandleFunc("/api/download", s.handleDownload)
+	s.mux.HandleFunc("/api/stage", s.handleStage)
+	s.mux.HandleFunc("/media/", s.handleMedia)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +53,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type pageData struct {
-	Title string
+	Title    string
+	MediaURL string
 }
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +64,11 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	}
 	t := s.templates["home"]
 	data := pageData{Title: "MediaFlow"}
-	if err := t.ExecuteTemplate(w, "base", data); err != nil {
+	tmpl := "base"
+	if isHTMX(r) {
+		tmpl = "content"
+	}
+	if err := t.ExecuteTemplate(w, tmpl, data); err != nil {
 		log.Printf("template render /: %v", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 	}
@@ -67,8 +76,17 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 	t := s.templates["trim"]
-	data := pageData{Title: "MediaFlow – Cortar"}
-	if err := t.ExecuteTemplate(w, "base", data); err != nil {
+	mediaFile := filepath.Base(strings.TrimSpace(r.URL.Query().Get("media")))
+	mediaURL := ""
+	if mediaFile != "" {
+		mediaURL = "/media/" + mediaFile
+	}
+	data := pageData{Title: "MediaFlow – Cortar", MediaURL: mediaURL}
+	tmpl := "base"
+	if isHTMX(r) {
+		tmpl = "content"
+	}
+	if err := t.ExecuteTemplate(w, tmpl, data); err != nil {
 		log.Printf("template render /trim: %v", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 	}
@@ -503,6 +521,115 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, fileName, time.Now(), f)
 }
 
+// --- Staging API and media serving ---
+
+// handleStage downloads the selected media to a staging directory and returns a JSON with an id and media URL.
+// Accepts POST form fields similar to /api/download:
+// - url: required
+// - format_id OR (video_id + audio_id)
+// - container: optional, default mp4
+// Responds: {"id":"<id>", "url":"/media/<file>"}
+func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	url := strings.TrimSpace(r.Form.Get("url"))
+	if url == "" {
+		http.Error(w, "url requerida", http.StatusBadRequest)
+		return
+	}
+	formatID := strings.TrimSpace(r.Form.Get("format_id"))
+	videoID := strings.TrimSpace(r.Form.Get("video_id"))
+	audioID := strings.TrimSpace(r.Form.Get("audio_id"))
+	container := strings.TrimSpace(r.Form.Get("container"))
+	if container == "" {
+		container = "mp4"
+	}
+
+	var sel string
+	switch {
+	case formatID != "":
+		sel = formatID
+	case videoID != "" && audioID != "":
+		sel = videoID + "+" + audioID
+	case videoID != "":
+		sel = videoID
+	default:
+		http.Error(w, "selección requerida", http.StatusBadRequest)
+		return
+	}
+
+	root := stagingRoot()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		log.Printf("staging mkdir error: %v", err)
+		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
+		return
+	}
+
+	id := newID()
+	fileName := "mediaflow-" + id + "." + container
+	outPath := filepath.Join(root, fileName)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
+	defer cancel()
+	args := []string{"-f", sel, "--recode-video", container, "-o", outPath, url}
+	log.Printf("/api/stage yt-dlp %v", args)
+	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
+	if stderr, err := cmd.StderrPipe(); err == nil {
+		go io.Copy(logWriter{"yt-dlp"}, stderr)
+	}
+	if err := cmd.Run(); err != nil {
+		log.Printf("yt-dlp stage error: %v", err)
+		http.Error(w, "falló la preparación", http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	io.WriteString(w, fmt.Sprintf(`{"id":"%s","url":"/media/%s"}`, id, fileName))
+}
+
+// handleMedia serves staged media inline for playback.
+// URL format: /media/{file}
+func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	p := strings.TrimPrefix(r.URL.Path, "/media/")
+	if p == "" || strings.Contains(p, "..") || strings.ContainsAny(p, "/\\") {
+		http.NotFound(w, r)
+		return
+	}
+	full := filepath.Join(stagingRoot(), p)
+	f, err := os.Open(full)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	ct := contentTypeFor(strings.TrimPrefix(filepath.Ext(full), "."))
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", "inline")
+	http.ServeContent(w, r, p, time.Now(), f)
+}
+
+func stagingRoot() string {
+	return filepath.Join(os.TempDir(), "mediaflow-staging")
+}
+
+func newID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
 type logWriter struct{ prefix string }
 
 func (lw logWriter) Write(p []byte) (int, error) {
@@ -521,4 +648,8 @@ func contentTypeFor(container string) string {
 	default:
 		return "application/octet-stream"
 	}
+}
+
+func isHTMX(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("HX-Request"), "true")
 }
