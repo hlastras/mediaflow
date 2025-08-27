@@ -260,8 +260,9 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 		vms = append(vms, vm)
 	}
 
-	// Apply ordering only (filtering disabled for now)
-	sorted := NewFormatSorter().Sort(vms)
+	// Apply only storyboard filter (leave other variants intact), then ordering
+	filtered := NewFormatFilterWith(FormatFilterOpts{StoryboardOnly: true}).Apply(vms)
+	sorted := NewFormatSorter().Sort(filtered)
 	// Compute best selections for convenience in UI
 	bestAudio, bestVideo := computeBestIDs(sorted)
 	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo}
@@ -341,6 +342,11 @@ func buildInfo(f ytDlpFormat) string {
 }
 
 func inferKind(f ytDlpFormat) string {
+	// Heurística adicional: si la resolución contiene "audio only", tratar como audio
+	if strings.Contains(strings.ToLower(strings.TrimSpace(f.Resolution)), "audio only") {
+		return "audio"
+	}
+
 	vNone := isNone(f.VCodec)
 	aNone := isNone(f.ACodec)
 	switch {
@@ -350,8 +356,22 @@ func inferKind(f ytDlpFormat) string {
 		return "video"
 	case !vNone && !aNone:
 		return "av"
+	}
+
+	// Fallback por extensión cuando no hay vcodec
+	if vNone && isAudioExt(f.Ext) {
+		return "audio"
+	}
+	return "unknown"
+}
+
+func isAudioExt(ext string) bool {
+	e := strings.ToLower(strings.TrimSpace(ext))
+	switch e {
+	case "m4a", "mp3", "aac", "opus", "ogg", "oga", "flac", "wav", "alac", "aiff":
+		return true
 	default:
-		return "unknown"
+		return false
 	}
 }
 

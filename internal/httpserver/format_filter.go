@@ -7,9 +7,13 @@ import (
 
 // FormatFilter encapsulates filtering logic to approximate yt-dlp -F listing.
 // Keep it isolated so future filters can be extended in one place.
-type FormatFilter struct{}
+// Now supports options to enable only a subset of filters.
+type FormatFilter struct{ opts FormatFilterOpts }
 
-func NewFormatFilter() *FormatFilter { return &FormatFilter{} }
+type FormatFilterOpts struct{ StoryboardOnly bool }
+
+func NewFormatFilter() *FormatFilter                          { return &FormatFilter{} }
+func NewFormatFilterWith(opts FormatFilterOpts) *FormatFilter { return &FormatFilter{opts: opts} }
 
 func (f *FormatFilter) Apply(in []formatVM) []formatVM {
 	// 1) Drop non-downloadable utility formats (storyboards)
@@ -19,6 +23,11 @@ func (f *FormatFilter) Apply(in []formatVM) []formatVM {
 			continue
 		}
 		step1 = append(step1, it)
+	}
+
+	if f.opts.StoryboardOnly {
+		// Only storyboard pruning requested
+		return step1
 	}
 
 	// 2) Drop explicit dash-only variants (match info hints like "*_dash" or "webm_dash")

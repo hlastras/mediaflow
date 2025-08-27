@@ -86,6 +86,14 @@ tbody tr:hover td { background:#101628; }
 .muted { color: var(--role-text-muted); }
 .is-hidden { display: none !important; }
 
+/* Sutil diferenciación de filas por tipo */
+tbody tr[data-kind="audio"] td { background: rgba(76, 175, 80, 0.06); /* role-success-ish */ }
+tbody tr[data-kind="video"] td,
+tbody tr[data-kind="av"] td { background: rgba(106, 163, 255, 0.06); /* role-accent-ish */ }
+tbody tr[data-kind="audio"]:hover td { background: rgba(76, 175, 80, 0.10); }
+tbody tr[data-kind="video"]:hover td,
+tbody tr[data-kind="av"]:hover td { background: rgba(106, 163, 255, 0.10); }
+
 footer.app-footer { grid-area: footer; display:flex; align-items:center; gap:12px; padding:10px 16px; background: var(--gradient-footer); border-top:1px solid var(--role-border); }
 .progress-area { flex:1; display:grid; gap:6px; }
 .progress-bar { height:10px; background:#0c1220; border:1px solid var(--role-border); border-radius:999px; overflow:hidden; display:none; }
