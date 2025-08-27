@@ -353,7 +353,7 @@ function initMediaflowUI() {
     const pickedAudio = getCheckedRadioForKind('audio');
 
     if (mode === 'all') {
-      if (!pickedVideo || !pickedAudio) { alert('En la pestaña Todo, selecciona Video y Audio.'); return; }
+      if (!pickedVideo || !pickedAudio) { alert('En la pestaña Video+Audio, selecciona Video y Audio.'); return; }
       submitDownloadForm({ url: urlVal, video_id: pickedVideo.value, audio_id: pickedAudio.value, container: 'mp4' });
       return;
     }
@@ -388,7 +388,7 @@ function initMediaflowUI() {
     formData.set('url', urlVal);
     formData.set('container', 'mp4');
     if (mode === 'all') {
-      if (!pickedVideo || !pickedAudio) { alert('En la pestaña Todo, selecciona Video y Audio.'); return; }
+      if (!pickedVideo || !pickedAudio) { alert('En la pestaña Video+Audio, selecciona Video y Audio.'); return; }
       formData.set('video_id', pickedVideo.value);
       formData.set('audio_id', pickedAudio.value);
     } else if (mode === 'video') {
