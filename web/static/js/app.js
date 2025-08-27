@@ -677,6 +677,7 @@ function initMediaflowUI() {
         waveCanvas.width = cw * dpr;
         waveCanvas.height = ch * dpr;
         const ctx2 = waveCanvas.getContext('2d');
+        ctx2.save();
         ctx2.scale(dpr, dpr);
         ctx2.clearRect(0, 0, cw, ch);
         // Background subtle
@@ -712,6 +713,7 @@ function initMediaflowUI() {
           const y = -((max + min) / 2) * amp;
           ctx2.fillRect(x, y - h / 2, 1, h);
         }
+        ctx2.restore();
         drawing = false;
       }
 
@@ -720,7 +722,43 @@ function initMediaflowUI() {
         drawPeaks(buf);
       }
 
-      const ro = new ResizeObserver(() => { draw(); });
+      function drawOverlay(start, end, dur) {
+        const dpr = Math.max(1, Math.floor(window.devicePixelRatio || 1));
+        const cw = Math.max(1, Math.floor(waveCanvas.clientWidth || playerBox.clientWidth || 600));
+        const ch = Math.max(1, Math.floor(waveCanvas.clientHeight || playerBox.clientHeight || 160));
+        const ctx2 = waveCanvas.getContext('2d');
+        // Redraw peaks base first to clear previous overlay
+        drawPeaks(decodedBuffer);
+        if (!dur || dur <= 0) return;
+        const x1 = Math.max(0, Math.min(cw, (start / dur) * cw));
+        const x2 = Math.max(0, Math.min(cw, (end / dur) * cw));
+        const left = Math.min(x1, x2);
+        const right = Math.max(x1, x2);
+        ctx2.save();
+        ctx2.scale(dpr, dpr);
+        // Fill segment
+        ctx2.fillStyle = 'rgba(248, 113, 113, 0.35)';
+        ctx2.fillRect(left, 0, Math.max(0, right - left), ch);
+        // Borders
+        const danger = (getComputedStyle(document.documentElement).getPropertyValue('--role-danger') || '#ef4444').trim() || '#ef4444';
+        ctx2.fillStyle = danger;
+        ctx2.fillRect(left - 1, 0, 2, ch);
+        ctx2.fillRect(right - 1, 0, 2, ch);
+        ctx2.restore();
+      }
+
+      // expose selection overlay drawer
+      waveCanvas.__drawSelection = drawOverlay;
+
+      const ro = new ResizeObserver(() => {
+        draw();
+        try {
+          if (waveCanvas.__getSelection) {
+            const s = waveCanvas.__getSelection();
+            if (s && s.length === 3) drawOverlay(s[0], s[1], s[2]);
+          }
+        } catch {}
+      });
       try { ro.observe(playerBox); } catch {}
       if (video.readyState >= 1) draw();
       video.addEventListener('loadedmetadata', draw, { once: true });
@@ -847,6 +885,11 @@ function initMediaflowUI() {
       }
       if (handleStart) handleStart.style.left = leftPct + '%';
       if (handleEnd) handleEnd.style.right = rightPct + '%';
+      // Waveform overlay (audio mode)
+      if (waveCanvas && waveCanvas.__drawSelection) {
+        waveCanvas.__getSelection = () => [selStart, selEnd, dur];
+        try { waveCanvas.__drawSelection(selStart, selEnd, dur); } catch {}
+      }
     }
 
     function updateInputsFromSelection() {
