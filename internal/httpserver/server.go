@@ -1,6 +1,8 @@
 package httpserver
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -15,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,6 +25,7 @@ type Server struct {
 	mux       *http.ServeMux
 	templates map[string]*template.Template
 	staticFS  http.Handler
+	jobs      *jobStore
 }
 
 func NewServer() *Server {
@@ -34,6 +38,9 @@ func NewServer() *Server {
 	staticDir := filepath.Join("web", "static")
 	s.staticFS = http.FileServer(http.Dir(staticDir))
 
+	// Jobs store
+	s.jobs = newJobStore()
+
 	s.routes()
 	return s
 }
@@ -45,6 +52,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/formats", s.handleFormats)
 	s.mux.HandleFunc("/api/download", s.handleDownload)
 	s.mux.HandleFunc("/api/stage", s.handleStage)
+	s.mux.HandleFunc("/api/stage/start", s.handleStageStart)
+	s.mux.HandleFunc("/api/progress", s.handleProgress)
 	s.mux.HandleFunc("/api/trim", s.handleTrimCut)
 	s.mux.HandleFunc("/media/", s.handleMedia)
 }
@@ -592,6 +601,215 @@ func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	io.WriteString(w, fmt.Sprintf(`{"id":"%s","url":"/media/%s"}`, id, fileName))
+}
+
+// --- Background staging job with progress ---
+
+type jobStatus struct {
+	ID        string    `json:"id"`
+	State     string    `json:"state"`   // pending|running|done|error
+	Percent   float64   `json:"percent"` // 0..100
+	Message   string    `json:"message"`
+	FileName  string    `json:"fileName"`
+	MediaURL  string    `json:"mediaUrl"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type jobStore struct {
+	mu   sync.Mutex
+	jobs map[string]*jobStatus
+}
+
+func newJobStore() *jobStore {
+	return &jobStore{jobs: make(map[string]*jobStatus)}
+}
+
+func (js *jobStore) set(j *jobStatus) {
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	js.jobs[j.ID] = j
+}
+
+func (js *jobStore) get(id string) (*jobStatus, bool) {
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	j, ok := js.jobs[id]
+	if !ok {
+		return nil, false
+	}
+	// return a shallow copy to avoid races
+	c := *j
+	return &c, true
+}
+
+// handleStageStart starts a yt-dlp job that reports progress lines as JSON via --progress-template.
+// It returns {id} immediately. Poll /api/progress?id=... to read status.
+func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	url := strings.TrimSpace(r.Form.Get("url"))
+	if url == "" {
+		http.Error(w, "url requerida", http.StatusBadRequest)
+		return
+	}
+	formatID := strings.TrimSpace(r.Form.Get("format_id"))
+	videoID := strings.TrimSpace(r.Form.Get("video_id"))
+	audioID := strings.TrimSpace(r.Form.Get("audio_id"))
+	container := strings.TrimSpace(r.Form.Get("container"))
+	if container == "" {
+		container = "mp4"
+	}
+
+	var sel string
+	switch {
+	case formatID != "":
+		sel = formatID
+	case videoID != "" && audioID != "":
+		sel = videoID + "+" + audioID
+	case videoID != "":
+		sel = videoID
+	default:
+		http.Error(w, "selección requerida", http.StatusBadRequest)
+		return
+	}
+
+	// Prepare paths
+	root := stagingRoot()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		log.Printf("staging mkdir error: %v", err)
+		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
+		return
+	}
+	id := newID()
+	fileName := "mediaflow-" + id + "." + container
+	outPath := filepath.Join(root, fileName)
+
+	// Register job
+	s.jobs.set(&jobStatus{ID: id, State: "pending", Percent: 0, Message: "", FileName: fileName, MediaURL: "/media/" + fileName, UpdatedAt: time.Now()})
+
+	// Start background goroutine
+	go func(jobID string, selection string, dest string) {
+		update := func(state string, pct float64, msg string) {
+			s.jobs.mu.Lock()
+			j := s.jobs.jobs[jobID]
+			if j != nil {
+				j.State = state
+				if pct >= 0 {
+					j.Percent = pct
+				}
+				if msg != "" {
+					j.Message = msg
+				}
+				j.UpdatedAt = time.Now()
+			}
+			s.jobs.mu.Unlock()
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		// Build yt-dlp with progress JSON lines
+		// Use human-friendly strings; percent will be like "10.3%" which we parse.
+		args := []string{
+			"--newline", "--quiet", "--no-warnings", "--progress",
+			"--progress-delta", "0.5",
+			"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
+			"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
+			"-f", selection,
+			"--recode-video", filepath.Ext(dest)[1:],
+			"-o", dest,
+			url,
+		}
+		cmd := exec.CommandContext(ctx, "yt-dlp", args...)
+		stdout, _ := cmd.StdoutPipe()
+		stderr, _ := cmd.StderrPipe()
+		_ = cmd.Start()
+
+		// Read stdout for progress
+		go func() {
+			sc := bufio.NewScanner(stdout)
+			buf := make([]byte, 0, 64*1024)
+			sc.Buffer(buf, 1024*1024)
+			type dlEv struct {
+				Event      string `json:"event"`
+				Status     string `json:"status"`
+				Percent    string `json:"percent"`
+				Downloaded string `json:"downloaded"`
+				Total      string `json:"total"`
+				Speed      string `json:"speed"`
+				Eta        string `json:"eta"`
+				Action     string `json:"action"`
+			}
+			for sc.Scan() {
+				line := sc.Bytes()
+				// Find JSON payload after optional prefix like "download:"
+				idx := bytes.IndexByte(line, '{')
+				if idx < 0 {
+					continue
+				}
+				var ev dlEv
+				if err := json.Unmarshal(line[idx:], &ev); err != nil {
+					continue
+				}
+				// Log raw event from yt-dlp
+				if ev.Event == "download" {
+					log.Printf("progress(stream): status=%s percent=%s downloaded=%s total=%s speed=%s eta=%s",
+						ev.Status, ev.Percent, ev.Downloaded, ev.Total, ev.Speed, ev.Eta)
+				} else if ev.Event == "postprocess" {
+					log.Printf("progress(stream): postprocess status=%s action=%s", ev.Status, ev.Action)
+				}
+				if ev.Event == "download" {
+					p := strings.TrimSuffix(strings.TrimSpace(ev.Percent), "%")
+					if p == "" || strings.EqualFold(p, "N/A") {
+						update("running", -1, ev.Downloaded+"/"+ev.Total)
+					} else if v, err := strconv.ParseFloat(p, 64); err == nil {
+						update("running", v, ev.Downloaded+"/"+ev.Total+" • "+ev.Speed+" • "+ev.Eta)
+					} else {
+						update("running", -1, ev.Downloaded+"/"+ev.Total)
+					}
+				} else if ev.Event == "postprocess" {
+					update("running", 99, "Procesando…")
+				}
+			}
+		}()
+
+		go func() {
+			io.Copy(logWriter{"yt-dlp"}, stderr)
+		}()
+
+		err := cmd.Wait()
+		if err != nil {
+			update("error", 0, "error: "+err.Error())
+			return
+		}
+		update("done", 100, "Listo")
+	}(id, sel, outPath)
+
+	w.Header().Set("Content-Type", "application/json")
+	io.WriteString(w, fmt.Sprintf(`{"id":"%s"}`, id))
+}
+
+// handleProgress returns current job status as JSON: {id,state,percent,message,mediaUrl}
+func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		http.Error(w, "id requerido", http.StatusBadRequest)
+		return
+	}
+	st, ok := s.jobs.get(id)
+	if !ok {
+		http.Error(w, "no encontrado", http.StatusNotFound)
+		return
+	}
+	// Log percent returned to frontend
+	log.Printf("progress(response): id=%s state=%s percent=%.2f message=%s", st.ID, st.State, st.Percent, st.Message)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(st)
 }
 
 // handleMedia serves staged media inline for playback.

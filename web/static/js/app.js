@@ -35,8 +35,7 @@ function initMediaflowUI() {
     sidebar.classList.toggle('open');
   });
 
-  // Footer progress (mock) ---------------------------------------------------
-  let footerProgressTimer = null;
+  // Footer progress (backend-driven) ----------------------------------------
   function setFooterProgressLabel(text) {
     const lbl = document.getElementById('progressLabel');
     if (lbl) lbl.textContent = text || 'Procesando…';
@@ -49,22 +48,12 @@ function initMediaflowUI() {
     if (lbl) lbl.style.display = 'block';
     if (bar) bar.style.display = 'block';
     if (fill) fill.style.width = '0%';
-    if (footerProgressTimer) clearInterval(footerProgressTimer);
-    let pct = 0;
-    footerProgressTimer = setInterval(() => {
-      // Ease towards 95% and hold there until completion
-      pct += Math.random() * 4 + 1; // 1% - 5% steps
-      if (pct > 95) pct = 95;
-      if (fill) fill.style.width = pct + '%';
-    }, 350);
   }
   function completeFooterProgress() {
     const fill = document.getElementById('progressFill');
     if (fill) fill.style.width = '100%';
   }
   function hideFooterProgress() {
-    if (footerProgressTimer) clearInterval(footerProgressTimer);
-    footerProgressTimer = null;
     const lbl = document.getElementById('progressLabel');
     const bar = document.getElementById('progressBar');
     const fill = document.getElementById('progressFill');
@@ -358,27 +347,48 @@ function initMediaflowUI() {
       formData.set('format_id', pickedAudio.value);
     }
 
-    const go = confirm('Preparar el medio para cortar (puede tardar). ¿Continuar?');
-    if (!go) return;
-
     try {
       showFooterProgress('Preparando medio…');
-      const resp = await fetch('/api/stage', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: formData.toString() });
-      if (!resp.ok) throw new Error('No se pudo preparar el medio');
-      const data = await resp.json();
-      // Server returns url like /media/<file>; pass it as query to /trim
-      const file = (data?.url || '').split('/').pop();
-      if (!file) throw new Error('Respuesta inválida');
-      // Ensure URL reflects media for future actions
-      const nextUrl = '/trim?media=' + encodeURIComponent(file);
-      setFooterProgressLabel('Cargando editor…');
-      if (window.htmx) {
-        window.htmx.ajax('GET', nextUrl, { target: 'main' });
-        try { window.history.pushState({}, '', nextUrl); } catch {}
-      } else {
-        // In full navigation, briefly complete before page leaves
-        completeFooterProgress();
-        window.location.href = nextUrl;
+      // Start background job
+      const startResp = await fetch('/api/stage/start', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: formData.toString() });
+      if (!startResp.ok) throw new Error('No se pudo iniciar la preparación');
+      const startData = await startResp.json();
+      const jobId = startData?.id;
+      if (!jobId) throw new Error('Respuesta inválida');
+
+      // Poll progress
+      let finished = false;
+      while (!finished) {
+        await new Promise(r => setTimeout(r, 800));
+        const p = await fetch('/api/progress?id=' + encodeURIComponent(jobId), { headers: { 'Accept': 'application/json' } });
+        if (!p.ok) break;
+        const st = await p.json();
+        // Update footer UI
+        const lbl = st?.message || (st?.state === 'running' ? 'Descargando…' : 'Preparando…');
+        setFooterProgressLabel(lbl);
+        const pct = typeof st?.percent === 'number' ? st.percent : NaN;
+        if (!Number.isNaN(pct)) {
+          const fill = document.getElementById('progressFill');
+          if (fill) fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+        }
+        if (st?.state === 'done') {
+          finished = true;
+          completeFooterProgress();
+          const file = (st?.fileName || '').trim();
+          if (!file) throw new Error('Archivo no disponible');
+          const nextUrl = '/trim?media=' + encodeURIComponent(file);
+          setFooterProgressLabel('Cargando editor…');
+          if (window.htmx) {
+            window.htmx.ajax('GET', nextUrl, { target: 'main' });
+            try { window.history.pushState({}, '', nextUrl); } catch {}
+          } else {
+            window.location.href = nextUrl;
+          }
+          break;
+        }
+        if (st?.state === 'error') {
+          throw new Error(st?.message || 'Error preparando el medio');
+        }
       }
     } catch (err) {
       alert(err.message || 'Error preparando el medio');
