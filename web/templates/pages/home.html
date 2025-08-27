@@ -11,9 +11,9 @@
     </div>
 
     <div id="modeUrl" class="mode">
-      <form class="row inline" hx-post="/api/formats" hx-target="#formatsBody" hx-swap="innerHTML" hx-indicator="#processState" hx-push-url="false">
+      <form class="row inline" hx-post="/api/formats" hx-target="#formatsBody" hx-swap="innerHTML" hx-indicator="#processState" hx-push-url="false" hx-trigger="paste from:#urlInput delay:100ms">
         <input id="urlInput" name="url" class="input" placeholder="Pega enlace de YouTube, Twitter, Instagram, Vimeo…" />
-        <button type="submit" class="btn primary" id="processBtn">Procesar</button>
+        <button type="submit" class="btn primary is-hidden" id="processBtn">Procesar</button>
       </form>
 
       <div id="processState" style="display:none; margin-top:12px;" class="help"><span class="spinner"></span> Analizando formatos…</div>
@@ -68,7 +68,7 @@
                 <th>Info</th>
               </tr>
             </thead>
-            <tbody id="formatsBody"><tr><td colspan="13" class="help">Sin resultados todavía. Pega una URL y pulsa Procesar.</td></tr></tbody>
+            <tbody id="formatsBody"><tr><td colspan="13" class="help">Sin resultados todavía. Pega una URL.</td></tr></tbody>
           </table>
         </div>
       </div>

@@ -107,19 +107,26 @@ function initMediaflowUI() {
 
   document.body.addEventListener('htmx:afterOnLoad', (e) => {
     const target = e?.detail?.target || e?.detail?.elt;
-    if (target && (target.id === 'formatsBody' || target.closest?.('#formatsBody'))) {
-      revealResults();
-      // Default to collapsed view and refresh summary
-      setCollapsed(true);
-      updateSummary();
-      updateSummaryVisibilityForMode();
-    }
+    if (!(target && (target.id === 'formatsBody' || target.closest?.('#formatsBody')))) return;
+    const fb = target.id === 'formatsBody' ? target : target.closest('#formatsBody');
+    const hasFormats = !!(fb?.querySelector('input[type="radio"]') || fb?.querySelector('tr[data-kind]'));
+    if (!hasFormats) return; // keep hidden until real results exist
+    revealResults();
+    // Default to collapsed view and refresh summary
+    setCollapsed(true);
+    updateSummary();
+    updateSummaryVisibilityForMode();
   });
 
   // Show/hide indicator manually in case hx-indicator isn't enough
   document.body.addEventListener('htmx:beforeRequest', (e) => {
     const indicator = document.getElementById('processState');
     if (indicator) indicator.style.display = '';
+    const targetSel = e?.detail?.elt?.getAttribute?.('hx-target');
+    if (targetSel === '#formatsBody') {
+      const area = document.getElementById('resultsArea');
+      if (area) area.style.display = 'none';
+    }
   });
   document.body.addEventListener('htmx:afterRequest', (e) => {
     const indicator = document.getElementById('processState');
