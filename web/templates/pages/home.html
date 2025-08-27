@@ -92,8 +92,21 @@
 
   <div class="section">
     <div class="action-group" id="screen1Nav">
-      <button class="action-btn" id="finishBtn">Descargar</button>
-      <button class="action-btn" id="goTrimBtn">Cortar</button>
+      <button class="action-btn" id="finishBtn" disabled>
+        <span class="ban">🚫</span>
+        <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 20h14v-2H5v2zm7-18l-5 5h3v6h4V7h3l-5-5z"/></svg>
+        <span>Descargar</span>
+      </button>
+      <button class="action-btn" id="goTrimBtn" disabled>
+        <span class="ban">🚫</span>
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="6" cy="6" r="2"/>
+          <circle cx="6" cy="18" r="2"/>
+          <path d="M20 4L8.5 11"/>
+          <path d="M20 20L8.5 13"/>
+        </svg>
+        <span>Cortar</span>
+      </button>
       <button class="action-btn is-hidden" id="goSubsBtn">Ir a Subtitular (soon)</button>
     </div>
   </div>

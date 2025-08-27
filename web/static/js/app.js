@@ -5,6 +5,7 @@ function initMediaflowUI() {
   const themeIcon = document.getElementById('themeIcon');
   const burgerBtn = document.getElementById('burgerBtn');
   const sidebar = document.getElementById('sidebar');
+  const resetBtn = document.getElementById('resetBtn');
   const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   const savedTheme = localStorage.getItem('mf_theme');
   const initialTheme = savedTheme || (prefersDark ? 'dark' : 'light');
@@ -34,6 +35,22 @@ function initMediaflowUI() {
   if (burgerBtn && sidebar) burgerBtn.addEventListener('click', () => {
     sidebar.classList.toggle('open');
   });
+
+  // Sidebar step highlighting -------------------------------------------------
+  function updateSidebarForScreen() {
+    const onTrim = !!document.getElementById('screen2');
+    const step1 = document.getElementById('stepNav1');
+    const step2 = document.getElementById('stepNav2');
+    const st1 = document.getElementById('status1');
+    const st2 = document.getElementById('status2');
+    if (step1) step1.classList.toggle('active', !onTrim);
+    if (step2) step2.classList.toggle('active', onTrim);
+    if (st1) st1.textContent = onTrim ? '' : 'Actual';
+    if (st2) {
+      st2.textContent = onTrim ? 'Actual' : 'Pendiente';
+      st2.classList.toggle('locked', !onTrim);
+    }
+  }
 
   // Footer progress (backend-driven) ----------------------------------------
   function setFooterProgressLabel(text) {
@@ -74,6 +91,7 @@ function initMediaflowUI() {
     modeUpload.style.display = isUrl ? 'none' : '';
     modeUrlBtn.classList.toggle('active', isUrl);
     modeUploadBtn.classList.toggle('active', !isUrl);
+    updateActionButtons();
   }
 
   document.addEventListener('click', (e) => {
@@ -86,7 +104,9 @@ function initMediaflowUI() {
   // Initialize mode on first load if present
   if (document.getElementById('modeUrl') || document.getElementById('modeUpload')) {
     setMode('url');
+    updateActionButtons();
   }
+  updateSidebarForScreen();
 
   // Re-initialize after HTMX swaps into <main>
   document.body.addEventListener('htmx:afterSwap', () => {
@@ -95,7 +115,9 @@ function initMediaflowUI() {
     setTimeout(hideFooterProgress, 150);
     if (document.getElementById('modeUrl') || document.getElementById('modeUpload')) {
       setMode('url');
+      updateActionButtons();
     }
+    updateSidebarForScreen();
     initTrimBindings();
   });
 
@@ -116,6 +138,7 @@ function initMediaflowUI() {
     setCollapsed(true);
     updateSummary();
     updateSummaryVisibilityForMode();
+    updateActionButtons();
   });
 
   // Show/hide indicator manually in case hx-indicator isn't enough
@@ -165,6 +188,7 @@ function initMediaflowUI() {
 
     // Also adjust summary rows to reflect current tab
     updateSummaryVisibilityForMode();
+    updateActionButtons();
   });
 
   // Collapse toggle button
@@ -183,6 +207,7 @@ function initMediaflowUI() {
     if (!el.closest || !el.closest('#formatsBody')) return;
     // In some browsers radio state settles after click; queue microtask
     queueMicrotask(updateSummary);
+    queueMicrotask(updateActionButtons);
   }
   document.addEventListener('change', maybeUpdateSummaryFromEvent);
   document.addEventListener('input', maybeUpdateSummaryFromEvent);
@@ -210,6 +235,26 @@ function initMediaflowUI() {
     if (vid && vid.classList.contains('active')) return 'video';
     if (aud && aud.classList.contains('active')) return 'audio';
     return 'all';
+  }
+
+  function isSelectionValidForMode() {
+    const mode = getCurrentMode();
+    const hasVideo = !!getCheckedRadioForKind('video');
+    const hasAudio = !!getCheckedRadioForKind('audio');
+    if (mode === 'all') return hasVideo && hasAudio;
+    if (mode === 'video') return hasVideo;
+    if (mode === 'audio') return hasAudio;
+    return false;
+  }
+
+  function updateActionButtons() {
+    const finish = document.getElementById('finishBtn');
+    const goTrim = document.getElementById('goTrimBtn');
+    const formatsBody = document.getElementById('formatsBody');
+    const hasAnyFormat = !!(formatsBody && (formatsBody.querySelector('input[type="radio"]') || formatsBody.querySelector('tr[data-kind]')));
+    const enable = hasAnyFormat && isSelectionValidForMode();
+    if (finish) finish.disabled = !enable;
+    if (goTrim) goTrim.disabled = !enable;
   }
 
   function updateSummaryVisibilityForMode() {
@@ -404,6 +449,22 @@ function initMediaflowUI() {
   }
 
   document.addEventListener('click', handleGoTrimClick);
+
+  // Reset pipeline button → go Home and reset UI -----------------------------
+  if (resetBtn) resetBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    try {
+      if (window.htmx) {
+        window.htmx.ajax('GET', '/', { target: 'main' });
+        try { window.history.pushState({}, '', '/'); } catch {}
+      } else {
+        window.location.href = '/';
+      }
+    } finally {
+      // Optimistically reflect sidebar state immediately
+      updateSidebarForScreen();
+    }
+  });
 
   // --- Trim player custom controls ---
   function initTrimBindings() {
