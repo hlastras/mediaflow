@@ -611,6 +611,8 @@ function initMediaflowUI() {
   function initTrimBindings() {
     const video = document.getElementById('trimPlayer');
     const playerBox = document.getElementById('playerBox');
+    const waveCanvas = document.getElementById('waveCanvas');
+    const playhead = document.getElementById('playhead');
     const ppBtn = document.getElementById('ppBtn');
     const ppIcon = document.getElementById('ppIcon');
     const timeline = document.getElementById('timeline');
@@ -626,14 +628,103 @@ function initMediaflowUI() {
 
     // On metadata, adapt container aspect-ratio to source to avoid overflow (portrait/landscape)
     function applyAspectFromVideo() {
-      if (!playerBox || !video.videoWidth || !video.videoHeight) return;
+      if (!playerBox) return;
+      // If we have a waveform canvas (audio mode), use a wider aspect suited for audio
+      if (waveCanvas && (!video.videoWidth || !video.videoHeight)) {
+        playerBox.style.aspectRatio = '16 / 4';
+        playerBox.style.maxHeight = '40vh';
+        return;
+      }
+      if (!video.videoWidth || !video.videoHeight) return;
       const ar = video.videoWidth / video.videoHeight; // e.g., 1.777 for 16:9, <1 for portrait
-      // Clamp to prevent extreme heights
       playerBox.style.aspectRatio = ar ? String(ar) : '16 / 9';
       playerBox.style.maxHeight = '50vh';
     }
     if (video.readyState >= 1) applyAspectFromVideo();
     video.addEventListener('loadedmetadata', applyAspectFromVideo);
+
+    // --- Audio waveform (for audio mode) ---
+    (function setupWaveform() {
+      if (!waveCanvas) return;
+      let decodedBuffer = null;
+      let drawing = false;
+
+      async function ensureDecoded() {
+        if (decodedBuffer) return decodedBuffer;
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return null;
+          const ctx = new AudioCtx();
+          const src = video.currentSrc || video.src;
+          if (!src) return null;
+          const resp = await fetch(src, { credentials: 'same-origin' });
+          const ab = await resp.arrayBuffer();
+          decodedBuffer = await ctx.decodeAudioData(ab);
+          try { ctx.close(); } catch {}
+        } catch (e) {
+          decodedBuffer = null;
+        }
+        return decodedBuffer;
+      }
+
+      function drawPeaks(buffer) {
+        if (!buffer) return;
+        if (drawing) return;
+        drawing = true;
+        const dpr = Math.max(1, Math.floor(window.devicePixelRatio || 1));
+        const cw = Math.max(1, Math.floor(waveCanvas.clientWidth || playerBox.clientWidth || 600));
+        const ch = Math.max(1, Math.floor(waveCanvas.clientHeight || playerBox.clientHeight || 160));
+        waveCanvas.width = cw * dpr;
+        waveCanvas.height = ch * dpr;
+        const ctx2 = waveCanvas.getContext('2d');
+        ctx2.scale(dpr, dpr);
+        ctx2.clearRect(0, 0, cw, ch);
+        // Background subtle
+        ctx2.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--role-surface-alt') || '#0e1422';
+        ctx2.fillRect(0, 0, cw, ch);
+        // Compute peaks per pixel
+        const channelDataL = buffer.getChannelData(0);
+        const channelDataR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+        const samples = channelDataL.length;
+        const blockSize = Math.max(1, Math.floor(samples / cw));
+        const amp = ch / 2 * 0.95;
+        ctx2.translate(0, ch / 2);
+        // Grid line
+        ctx2.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--role-border') || '#283046';
+        ctx2.lineWidth = 1;
+        ctx2.beginPath();
+        ctx2.moveTo(0, 0);
+        ctx2.lineTo(cw, 0);
+        ctx2.stroke();
+        // Wave color
+        ctx2.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--role-accent') || '#6aa3ff';
+        for (let x = 0; x < cw; x++) {
+          const start = x * blockSize;
+          let min = 1.0, max = -1.0;
+          for (let i = 0; i < blockSize; i++) {
+            const sL = channelDataL[start + i] || 0;
+            const sR = channelDataR ? channelDataR[start + i] : 0;
+            const s = channelDataR ? (sL + sR) / 2 : sL;
+            if (s < min) min = s;
+            if (s > max) max = s;
+          }
+          const h = Math.max(1, (max - min) * amp);
+          const y = -((max + min) / 2) * amp;
+          ctx2.fillRect(x, y - h / 2, 1, h);
+        }
+        drawing = false;
+      }
+
+      async function draw() {
+        const buf = await ensureDecoded();
+        drawPeaks(buf);
+      }
+
+      const ro = new ResizeObserver(() => { draw(); });
+      try { ro.observe(playerBox); } catch {}
+      if (video.readyState >= 1) draw();
+      video.addEventListener('loadedmetadata', draw, { once: true });
+    })();
 
     // Update play/pause icon
     function setPlayIcon(isPlaying) {
@@ -657,6 +748,21 @@ function initMediaflowUI() {
     };
     video.addEventListener('play', () => setPlayIcon(true));
     video.addEventListener('pause', () => setPlayIcon(false));
+    // Toggle playhead visibility on playback state and drive with rAF for smoothness
+    let playheadRAF = 0;
+    function loopPlayhead() {
+      if (!playhead || !video || !video.duration || !playerBox) { playheadRAF = 0; return; }
+      const rect = playerBox.getBoundingClientRect();
+      const x = (video.currentTime / video.duration) * rect.width;
+      playhead.style.transform = 'translateX(' + x + 'px)';
+      playheadRAF = requestAnimationFrame(loopPlayhead);
+    }
+    function stopPlayheadLoop() {
+      if (playheadRAF) { cancelAnimationFrame(playheadRAF); playheadRAF = 0; }
+    }
+    video.addEventListener('play', () => { if (playhead) playhead.style.display = ''; if (!playheadRAF) loopPlayhead(); });
+    video.addEventListener('pause', () => { if (playhead) playhead.style.display = 'none'; stopPlayheadLoop(); });
+    video.addEventListener('ended', () => { if (playhead) playhead.style.display = 'none'; stopPlayheadLoop(); });
 
     // Timeline click-to-seek
     function seekFromEvent(ev) {
@@ -665,6 +771,10 @@ function initMediaflowUI() {
       const x = Math.min(Math.max(ev.clientX - rect.left, 0), rect.width);
       const ratio = x / rect.width;
       video.currentTime = ratio * video.duration;
+      if (playhead && playerBox) {
+        const pRect = playerBox.getBoundingClientRect();
+        playhead.style.transform = 'translateX(' + (ratio * pRect.width) + 'px)';
+      }
     }
     timeline.addEventListener('click', seekFromEvent);
 
@@ -759,6 +869,13 @@ function initMediaflowUI() {
     }
     if (video.readyState >= 1) initFullSelection();
     video.addEventListener('loadedmetadata', initFullSelection);
+
+    // In audio mode, allow timeline scrub to also reflect on waveform visually (optional highlight)
+    if (waveCanvas) {
+      timeline.addEventListener('mousemove', (ev) => {
+        // Could implement hover indicator over waveform; kept minimal for now
+      });
+    }
 
     // Buttons: Corte Inicial/Final
     if (document.getElementById('markStartBtn')) {

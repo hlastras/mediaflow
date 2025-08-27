@@ -115,6 +115,8 @@ footer.app-footer { grid-area: footer; display:flex; align-items:center; gap:12p
 .player-box { width:100%; aspect-ratio: 16/9; max-height: 50vh; height:auto; border-radius: var(--role-radius); border:1px solid var(--role-border); background: repeating-linear-gradient(45deg, #12192a, #12192a 12px, #131a2d 12px, #131a2d 24px); display:block; color: var(--role-text-muted); position:relative; overflow:hidden; }
 .player-box video { position:absolute; inset:0; width:100%; height:100%; object-fit: contain; background:#000; }
 .player-box .big-play { font-size:42px; opacity:.25; }
+/* Playhead overlay */
+.player-box .playhead { position:absolute; top:0; bottom:0; left:0; width:1px; background:#ffffff; box-shadow:0 0 0 1px rgba(255,255,255,.15); pointer-events:none; z-index:2; will-change: transform; }
 
 .timeline { height:16px; border-radius:999px; background:#0e1422; border:1px solid var(--role-border); position:relative; overflow:hidden; margin-top:6px; }
 .timeline .tl-progress { position:absolute; top:0; left:0; bottom:0; width:0%; background: var(--role-accent); pointer-events:none; }

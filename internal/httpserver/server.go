@@ -68,6 +68,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type pageData struct {
 	Title    string
 	MediaURL string
+	IsAudio  bool
 }
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
@@ -91,10 +92,13 @@ func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 	t := s.templates["trim"]
 	mediaFile := filepath.Base(strings.TrimSpace(r.URL.Query().Get("media")))
 	mediaURL := ""
+	isAudio := false
 	if mediaFile != "" {
 		mediaURL = "/media/" + mediaFile
+		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(mediaFile), "."))
+		isAudio = isAudioExt(ext)
 	}
-	data := pageData{Title: "MediaFlow – Cortar", MediaURL: mediaURL}
+	data := pageData{Title: "MediaFlow – Cortar", MediaURL: mediaURL, IsAudio: isAudio}
 	tmpl := "base"
 	if isHTMX(r) {
 		tmpl = "content"
