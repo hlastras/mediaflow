@@ -524,7 +524,15 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	// Long timeout; downloads/transcodes may take time
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
-	args := []string{"-f", sel, "--recode-video", container, "-o", outPath, url}
+	var args []string
+	if strings.EqualFold(container, "mp3") {
+		// Audio-only: extract and convert to mp3
+		outPath = strings.TrimSuffix(outPath, "."+container) + ".mp3"
+		args = []string{"-f", sel, "-x", "--audio-format", "mp3", "-o", outPath, url}
+	} else {
+		// Video containers
+		args = []string{"-f", sel, "--recode-video", container, "-o", outPath, url}
+	}
 	log.Printf("/api/download yt-dlp %v", args)
 	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 	// Stream stderr to logs if available (non-fatal if pipe fails)
@@ -607,7 +615,13 @@ func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
-	args := []string{"-f", sel, "--recode-video", container, "-o", outPath, url}
+	var args []string
+	if strings.EqualFold(container, "mp3") {
+		outPath = strings.TrimSuffix(outPath, "."+container) + ".mp3"
+		args = []string{"-f", sel, "-x", "--audio-format", "mp3", "-o", outPath, url}
+	} else {
+		args = []string{"-f", sel, "--recode-video", container, "-o", outPath, url}
+	}
 	log.Printf("/api/stage yt-dlp %v", args)
 	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 	if stderr, err := cmd.StderrPipe(); err == nil {
@@ -735,15 +749,29 @@ func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		// Build yt-dlp with progress JSON lines
 		// Use human-friendly strings; percent will be like "10.3%" which we parse.
-		args := []string{
-			"--newline", "--quiet", "--no-warnings", "--progress",
-			"--progress-delta", "0.5",
-			"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
-			"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
-			"-f", selection,
-			"--recode-video", filepath.Ext(dest)[1:],
-			"-o", dest,
-			url,
+		var args []string
+		if strings.EqualFold(strings.TrimPrefix(filepath.Ext(dest), "."), "mp3") {
+			args = []string{
+				"--newline", "--quiet", "--no-warnings", "--progress",
+				"--progress-delta", "0.5",
+				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
+				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
+				"-f", selection,
+				"-x", "--audio-format", "mp3",
+				"-o", dest,
+				url,
+			}
+		} else {
+			args = []string{
+				"--newline", "--quiet", "--no-warnings", "--progress",
+				"--progress-delta", "0.5",
+				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
+				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
+				"-f", selection,
+				"--recode-video", filepath.Ext(dest)[1:],
+				"-o", dest,
+				url,
+			}
 		}
 		cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 		stdout, _ := cmd.StdoutPipe()
@@ -884,6 +912,8 @@ func contentTypeFor(container string) string {
 		return "video/x-matroska"
 	case "webm":
 		return "video/webm"
+	case "mp3":
+		return "audio/mpeg"
 	default:
 		return "application/octet-stream"
 	}
@@ -953,13 +983,27 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 	length := endSec - startSec
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
-	args := []string{
-		"-hide_banner", "-y",
-		"-ss", fmt.Sprintf("%.3f", startSec),
-		"-i", inPath,
-		"-t", fmt.Sprintf("%.3f", length),
-		"-c", "copy",
-		outPath,
+	var args []string
+	if strings.EqualFold(container, "mp3") {
+		args = []string{
+			"-hide_banner", "-y",
+			"-ss", fmt.Sprintf("%.3f", startSec),
+			"-i", inPath,
+			"-t", fmt.Sprintf("%.3f", length),
+			"-vn",
+			"-acodec", "libmp3lame",
+			"-b:a", "192k",
+			outPath,
+		}
+	} else {
+		args = []string{
+			"-hide_banner", "-y",
+			"-ss", fmt.Sprintf("%.3f", startSec),
+			"-i", inPath,
+			"-t", fmt.Sprintf("%.3f", length),
+			"-c", "copy",
+			outPath,
+		}
 	}
 	log.Printf("/api/trim ffmpeg %v", args)
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)

@@ -364,7 +364,7 @@ function initMediaflowUI() {
     }
     // mode === 'audio'
     if (!pickedAudio) { alert('Selecciona un formato de Audio.'); return; }
-    submitDownloadForm({ url: urlVal, format_id: pickedAudio.value, container: 'mp4' });
+    submitDownloadForm({ url: urlVal, format_id: pickedAudio.value, container: 'mp3' });
   }
 
   document.addEventListener('click', handleFinishClick);
@@ -386,7 +386,8 @@ function initMediaflowUI() {
 
     let formData = new URLSearchParams();
     formData.set('url', urlVal);
-    formData.set('container', 'mp4');
+    // container depends on mode
+    formData.set('container', mode === 'audio' ? 'mp3' : 'mp4');
     if (mode === 'all') {
       if (!pickedVideo || !pickedAudio) { alert('En la pestaña Video+Audio, selecciona Video y Audio.'); return; }
       formData.set('video_id', pickedVideo.value);
@@ -687,7 +688,10 @@ function initMediaflowUI() {
       add('media', media);
       add('start', start.toFixed(3));
       add('end', end.toFixed(3));
-      add('container', 'mp4');
+      // Preserve container based on staged media extension (mp3 for audio-only)
+      const ext = (media.split('.').pop() || '').toLowerCase();
+      const container = ext === 'mp3' ? 'mp3' : 'mp4';
+      add('container', container);
       document.body.appendChild(form);
       form.submit();
       setTimeout(() => form.remove(), 1000);
