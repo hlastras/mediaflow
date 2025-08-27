@@ -117,11 +117,11 @@ footer.app-footer { grid-area: footer; display:flex; align-items:center; gap:12p
 .player-box .big-play { font-size:42px; opacity:.25; }
 
 .timeline { height:16px; border-radius:999px; background:#0e1422; border:1px solid var(--role-border); position:relative; overflow:hidden; margin-top:6px; }
-.timeline .tl-progress { position:absolute; top:0; left:0; bottom:0; width:0%; background: linear-gradient(90deg, rgba(74,118,225,.65), rgba(84,195,240,.45)); pointer-events:none; }
-.tl-segment { position:absolute; top:0; bottom:0; background: rgba(88,211,160,.18); border-left:2px solid var(--role-success); border-right:2px solid var(--role-danger); }
-.handle { position:absolute; top:-4px; width:10px; height:24px; border-radius:2px; background:#22304f; border:1px solid #35507e; cursor: ew-resize; }
-.handle.start { background:#163d32; border-color:#2a6f5b; }
-.handle.end { background:#4a1f1f; border-color:#8a3a3a; }
+.timeline .tl-progress { position:absolute; top:0; left:0; bottom:0; width:0%; background: var(--role-accent); pointer-events:none; }
+.tl-segment { position:absolute; top:0; bottom:0; background: rgba(248, 113, 113, 0.35); border-left:2px solid var(--role-danger); border-right:2px solid var(--role-danger); }
+.handle { position:absolute; top:-4px; width:2px; height:24px; border-radius:0; background: var(--role-danger); border:none; cursor: ew-resize; }
+.handle.start { background: var(--role-danger); }
+.handle.end { background: var(--role-danger); }
 .timeline-row { display:flex; align-items:center; gap:10px; }
 .timeline-row .timeline { flex:1; }
 .pp-btn { width:36px; height:36px; border-radius:8px; border:1px solid var(--role-border); background: var(--role-surface-alt); color: var(--role-text); display:grid; place-items:center; cursor:pointer; }
