@@ -334,27 +334,40 @@ function initMediaflowUI() {
     return document.querySelector('#formatsBody input[name="select-' + kind + '"]:checked');
   }
 
-  // --- Download wiring ---
-  function submitDownloadForm(fields) {
-    const form = document.createElement('form');
-    form.method = 'POST';
-    form.action = '/api/download';
-    // Submit as a normal top-level request; browsers keep the page while downloading
-    Object.entries(fields).forEach(([name, value]) => {
-      if (value == null || value === '') return;
-      const input = document.createElement('input');
-      input.type = 'hidden';
-      input.name = name;
-      input.value = value;
-      form.appendChild(input);
-    });
-    document.body.appendChild(form);
-    form.submit();
-    // Clean up shortly after submit
-    setTimeout(() => form.remove(), 1000);
+  // --- Download wiring (background with progress, then fetch) ---
+  async function submitDownloadJob(fields) {
+    const body = new URLSearchParams();
+    Object.entries(fields).forEach(([k, v]) => { if (v != null && v !== '') body.set(k, v); });
+    const resp = await fetch('/api/download/start', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
+    if (!resp.ok) throw new Error('No se pudo iniciar la descarga');
+    const data = await resp.json();
+    const id = data && data.id;
+    if (!id) throw new Error('Respuesta inválida');
+    return id;
   }
 
-  function handleFinishClick(e) {
+  async function pollProgressUntilDone(jobId, onUpdate) {
+    while (true) {
+      await new Promise(r => setTimeout(r, 800));
+      const p = await fetch('/api/progress?id=' + encodeURIComponent(jobId), { headers: { 'Accept': 'application/json' } });
+      if (!p.ok) throw new Error('Error consultando progreso');
+      const st = await p.json();
+      onUpdate && onUpdate(st);
+      if (st?.state === 'done') return st;
+      if (st?.state === 'error') throw new Error(st?.message || 'Error en descarga');
+    }
+  }
+
+  function triggerFileDownloadByJob(id) {
+    const a = document.createElement('a');
+    a.href = '/download/' + encodeURIComponent(id);
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => a.remove(), 1000);
+  }
+
+  async function handleFinishClick(e) {
     const btn = e.target && e.target.closest && e.target.closest('#finishBtn');
     if (!btn) return;
     e.preventDefault();
@@ -367,19 +380,42 @@ function initMediaflowUI() {
     const pickedVideo = getCheckedRadioForKind('video'); // may be video or av
     const pickedAudio = getCheckedRadioForKind('audio');
 
+    let fields = { url: urlVal };
     if (mode === 'all') {
       if (!pickedVideo || !pickedAudio) { alert('En la pestaña Video+Audio, selecciona Video y Audio.'); return; }
-      submitDownloadForm({ url: urlVal, video_id: pickedVideo.value, audio_id: pickedAudio.value, container: 'mp4' });
-      return;
-    }
-    if (mode === 'video') {
+      fields.video_id = pickedVideo.value;
+      fields.audio_id = pickedAudio.value;
+      fields.container = 'mp4';
+    } else if (mode === 'video') {
       if (!pickedVideo) { alert('Selecciona un formato de Video.'); return; }
-      submitDownloadForm({ url: urlVal, format_id: pickedVideo.value, container: 'mp4' });
-      return;
+      fields.format_id = pickedVideo.value;
+      fields.container = 'mp4';
+    } else {
+      if (!pickedAudio) { alert('Selecciona un formato de Audio.'); return; }
+      fields.format_id = pickedAudio.value;
+      fields.container = 'mp3';
     }
-    // mode === 'audio'
-    if (!pickedAudio) { alert('Selecciona un formato de Audio.'); return; }
-    submitDownloadForm({ url: urlVal, format_id: pickedAudio.value, container: 'mp3' });
+
+    try {
+      showFooterProgress('Preparando descarga…');
+      const jobId = await submitDownloadJob(fields);
+      await pollProgressUntilDone(jobId, (st) => {
+        const lbl = st?.message || (st?.state === 'running' ? 'Descargando…' : 'Preparando…');
+        setFooterProgressLabel(lbl);
+        const pct = typeof st?.percent === 'number' ? st.percent : NaN;
+        if (!Number.isNaN(pct)) {
+          const fill = document.getElementById('progressFill');
+          if (fill) fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+        }
+      });
+      completeFooterProgress();
+      setFooterProgressLabel('Iniciando descarga…');
+      triggerFileDownloadByJob(jobId);
+      setTimeout(hideFooterProgress, 1200);
+    } catch (err) {
+      alert(err.message || 'Error iniciando la descarga');
+      hideFooterProgress();
+    }
   }
 
   document.addEventListener('click', handleFinishClick);

@@ -51,6 +51,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/trim", s.handleTrim)
 	s.mux.HandleFunc("/api/formats", s.handleFormats)
 	s.mux.HandleFunc("/api/download", s.handleDownload)
+	s.mux.HandleFunc("/api/download/start", s.handleDownloadStart)
+	s.mux.HandleFunc("/download/", s.handleDownloadGet)
 	s.mux.HandleFunc("/api/upload", s.handleUpload)
 	s.mux.HandleFunc("/api/stage", s.handleStage)
 	s.mux.HandleFunc("/api/stage/start", s.handleStageStart)
@@ -558,6 +560,202 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", fileName))
 	http.ServeContent(w, r, fileName, time.Now(), f)
+}
+
+// --- Background Download with progress ---
+
+// handleDownloadStart mirrors handleStageStart but for a final download file, to be fetched later via /download/{id}.
+// It returns {id} and progress can be polled via /api/progress?id=...
+func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	url := strings.TrimSpace(r.Form.Get("url"))
+	if url == "" {
+		http.Error(w, "url requerida", http.StatusBadRequest)
+		return
+	}
+	formatID := strings.TrimSpace(r.Form.Get("format_id"))
+	videoID := strings.TrimSpace(r.Form.Get("video_id"))
+	audioID := strings.TrimSpace(r.Form.Get("audio_id"))
+	container := strings.TrimSpace(r.Form.Get("container"))
+	if container == "" {
+		container = "mp4"
+	}
+
+	var sel string
+	switch {
+	case formatID != "":
+		sel = formatID
+	case videoID != "" && audioID != "":
+		sel = videoID + "+" + audioID
+	case videoID != "":
+		sel = videoID
+	default:
+		http.Error(w, "selección requerida", http.StatusBadRequest)
+		return
+	}
+
+	// Prepare output under staging so we can serve it later by id
+	root := stagingRoot()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		log.Printf("download-start mkdir error: %v", err)
+		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
+		return
+	}
+	id := newID()
+	fileName := "mediaflow-" + id + "." + container
+	outPath := filepath.Join(root, fileName)
+
+	// Register job
+	s.jobs.set(&jobStatus{ID: id, State: "pending", Percent: 0, Message: "", FileName: fileName, MediaURL: "", UpdatedAt: time.Now()})
+
+	// Start background yt-dlp with progress JSON templates
+	go func(jobID string, selection string, dest string) {
+		update := func(state string, pct float64, msg string) {
+			s.jobs.mu.Lock()
+			j := s.jobs.jobs[jobID]
+			if j != nil {
+				j.State = state
+				if pct >= 0 {
+					j.Percent = pct
+				}
+				if msg != "" {
+					j.Message = msg
+				}
+				j.UpdatedAt = time.Now()
+			}
+			s.jobs.mu.Unlock()
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		var args []string
+		if strings.EqualFold(strings.TrimPrefix(filepath.Ext(dest), "."), "mp3") {
+			args = []string{
+				"--newline", "--quiet", "--no-warnings", "--progress",
+				"--progress-delta", "0.5",
+				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
+				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
+				"-f", selection,
+				"-x", "--audio-format", "mp3",
+				"-o", dest,
+				url,
+			}
+		} else {
+			args = []string{
+				"--newline", "--quiet", "--no-warnings", "--progress",
+				"--progress-delta", "0.5",
+				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
+				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
+				"-f", selection,
+				"--recode-video", filepath.Ext(dest)[1:],
+				"-o", dest,
+				url,
+			}
+		}
+		cmd := exec.CommandContext(ctx, "yt-dlp", args...)
+		stdout, _ := cmd.StdoutPipe()
+		stderr, _ := cmd.StderrPipe()
+		_ = cmd.Start()
+
+		// Parse progress lines
+		go func() {
+			sc := bufio.NewScanner(stdout)
+			buf := make([]byte, 0, 64*1024)
+			sc.Buffer(buf, 1024*1024)
+			type dlEv struct {
+				Event      string `json:"event"`
+				Status     string `json:"status"`
+				Percent    string `json:"percent"`
+				Downloaded string `json:"downloaded"`
+				Total      string `json:"total"`
+				Speed      string `json:"speed"`
+				Eta        string `json:"eta"`
+				Action     string `json:"action"`
+			}
+			for sc.Scan() {
+				line := sc.Bytes()
+				idx := bytes.IndexByte(line, '{')
+				if idx < 0 {
+					continue
+				}
+				var ev dlEv
+				if err := json.Unmarshal(line[idx:], &ev); err != nil {
+					continue
+				}
+				if ev.Event == "download" {
+					p := strings.TrimSuffix(strings.TrimSpace(ev.Percent), "%")
+					if p == "" || strings.EqualFold(p, "N/A") {
+						update("running", -1, ev.Downloaded+"/"+ev.Total)
+					} else if v, err := strconv.ParseFloat(p, 64); err == nil {
+						update("running", v, ev.Downloaded+"/"+ev.Total+" • "+ev.Speed+" • "+ev.Eta)
+					} else {
+						update("running", -1, ev.Downloaded+"/"+ev.Total)
+					}
+				} else if ev.Event == "postprocess" {
+					update("running", 99, "Procesando…")
+				}
+			}
+		}()
+
+		go func() { io.Copy(logWriter{"yt-dlp"}, stderr) }()
+
+		err := cmd.Wait()
+		if err != nil {
+			update("error", 0, "error: "+err.Error())
+			return
+		}
+		update("done", 100, "Listo")
+	}(id, sel, outPath)
+
+	w.Header().Set("Content-Type", "application/json")
+	io.WriteString(w, fmt.Sprintf(`{"id":"%s"}`, id))
+}
+
+// handleDownloadGet streams the completed file for a finished download job id with attachment disposition.
+// URL format: /download/{id}
+func (s *Server) handleDownloadGet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/download/")
+	id = filepath.Base(strings.TrimSpace(id))
+	if id == "" {
+		http.NotFound(w, r)
+		return
+	}
+	st, ok := s.jobs.get(id)
+	if !ok || st == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if st.State != "done" {
+		http.Error(w, "no listo", http.StatusConflict)
+		return
+	}
+	name := strings.TrimSpace(st.FileName)
+	if name == "" || strings.Contains(name, "..") || strings.ContainsAny(name, "/\\") {
+		http.NotFound(w, r)
+		return
+	}
+	full := filepath.Join(stagingRoot(), name)
+	f, err := os.Open(full)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	ct := contentTypeFor(strings.TrimPrefix(filepath.Ext(full), "."))
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", name))
+	http.ServeContent(w, r, name, time.Now(), f)
 }
 
 // --- Staging API and media serving ---
