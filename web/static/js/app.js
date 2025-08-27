@@ -35,6 +35,44 @@ function initMediaflowUI() {
     sidebar.classList.toggle('open');
   });
 
+  // Footer progress (mock) ---------------------------------------------------
+  let footerProgressTimer = null;
+  function setFooterProgressLabel(text) {
+    const lbl = document.getElementById('progressLabel');
+    if (lbl) lbl.textContent = text || 'Procesando…';
+  }
+  function showFooterProgress(labelText) {
+    const lbl = document.getElementById('progressLabel');
+    const bar = document.getElementById('progressBar');
+    const fill = document.getElementById('progressFill');
+    setFooterProgressLabel(labelText || 'Procesando…');
+    if (lbl) lbl.style.display = 'block';
+    if (bar) bar.style.display = 'block';
+    if (fill) fill.style.width = '0%';
+    if (footerProgressTimer) clearInterval(footerProgressTimer);
+    let pct = 0;
+    footerProgressTimer = setInterval(() => {
+      // Ease towards 95% and hold there until completion
+      pct += Math.random() * 4 + 1; // 1% - 5% steps
+      if (pct > 95) pct = 95;
+      if (fill) fill.style.width = pct + '%';
+    }, 350);
+  }
+  function completeFooterProgress() {
+    const fill = document.getElementById('progressFill');
+    if (fill) fill.style.width = '100%';
+  }
+  function hideFooterProgress() {
+    if (footerProgressTimer) clearInterval(footerProgressTimer);
+    footerProgressTimer = null;
+    const lbl = document.getElementById('progressLabel');
+    const bar = document.getElementById('progressBar');
+    const fill = document.getElementById('progressFill');
+    if (lbl) lbl.style.display = 'none';
+    if (bar) bar.style.display = 'none';
+    if (fill) fill.style.width = '0%';
+  }
+
   // Simple mode toggle with event delegation (works after HTMX swaps)
   function setMode(next) {
     const modeUrl = document.getElementById('modeUrl');
@@ -63,6 +101,9 @@ function initMediaflowUI() {
 
   // Re-initialize after HTMX swaps into <main>
   document.body.addEventListener('htmx:afterSwap', () => {
+    // If a progress was showing during navigation, hide it now
+    completeFooterProgress();
+    setTimeout(hideFooterProgress, 150);
     if (document.getElementById('modeUrl') || document.getElementById('modeUpload')) {
       setMode('url');
     }
@@ -321,6 +362,7 @@ function initMediaflowUI() {
     if (!go) return;
 
     try {
+      showFooterProgress('Preparando medio…');
       const resp = await fetch('/api/stage', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: formData.toString() });
       if (!resp.ok) throw new Error('No se pudo preparar el medio');
       const data = await resp.json();
@@ -329,14 +371,18 @@ function initMediaflowUI() {
       if (!file) throw new Error('Respuesta inválida');
       // Ensure URL reflects media for future actions
       const nextUrl = '/trim?media=' + encodeURIComponent(file);
+      setFooterProgressLabel('Cargando editor…');
       if (window.htmx) {
         window.htmx.ajax('GET', nextUrl, { target: 'main' });
         try { window.history.pushState({}, '', nextUrl); } catch {}
       } else {
+        // In full navigation, briefly complete before page leaves
+        completeFooterProgress();
         window.location.href = nextUrl;
       }
     } catch (err) {
       alert(err.message || 'Error preparando el medio');
+      hideFooterProgress();
     }
   }
 
