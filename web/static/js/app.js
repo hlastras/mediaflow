@@ -105,6 +105,10 @@ function initMediaflowUI() {
   if (document.getElementById('modeUrl') || document.getElementById('modeUpload')) {
     setMode('url');
     updateActionButtons();
+    // Prepare upload handlers if upload tab exists
+    if (document.getElementById('modeUpload')) {
+      try { wireUpload(); } catch {}
+    }
   }
   updateSidebarForScreen();
 
@@ -116,6 +120,9 @@ function initMediaflowUI() {
     if (document.getElementById('modeUrl') || document.getElementById('modeUpload')) {
       setMode('url');
       updateActionButtons();
+      if (document.getElementById('modeUpload')) {
+        try { wireUpload(); } catch {}
+      }
     }
     updateSidebarForScreen();
     initTrimBindings();
@@ -253,8 +260,16 @@ function initMediaflowUI() {
     const formatsBody = document.getElementById('formatsBody');
     const hasAnyFormat = !!(formatsBody && (formatsBody.querySelector('input[type="radio"]') || formatsBody.querySelector('tr[data-kind]')));
     const enable = hasAnyFormat && isSelectionValidForMode();
-    if (finish) finish.disabled = !enable;
-    if (goTrim) goTrim.disabled = !enable;
+    // If Upload tab is visible, hide Download and keep Cut disabled
+    const modeUpload = document.getElementById('modeUpload');
+    const isUploadTab = !!(modeUpload && modeUpload.style.display !== 'none');
+    if (finish) finish.style.display = isUploadTab ? 'none' : '';
+    if (!isUploadTab) {
+      if (finish) finish.disabled = !enable;
+      if (goTrim) goTrim.disabled = !enable;
+    } else {
+      if (goTrim) goTrim.disabled = true;
+    }
   }
 
   function updateSummaryVisibilityForMode() {
@@ -368,6 +383,95 @@ function initMediaflowUI() {
   }
 
   document.addEventListener('click', handleFinishClick);
+
+  // --- Upload wiring (local file -> /api/upload -> go /trim) ---
+  function wireUpload() {
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const uploadInfo = document.getElementById('uploadInfo');
+    const fileNameEl = document.getElementById('fileName');
+    if (!dropZone && !fileInput) return;
+
+    function setFileUI(file) {
+      if (fileNameEl) fileNameEl.textContent = file?.name || '';
+      if (uploadInfo) uploadInfo.style.display = '';
+      updateActionButtons();
+    }
+
+    function uploadLocalFile(file) {
+      if (!file) return;
+      setFileUI(file);
+      try { showFooterProgress('Subiendo archivo…'); } catch {}
+      const form = new FormData();
+      form.append('file', file, file.name || 'file');
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/upload');
+      xhr.responseType = 'json';
+      if (xhr.upload && xhr.upload.addEventListener) {
+        xhr.upload.addEventListener('progress', (ev) => {
+          if (!ev.lengthComputable) return;
+          const pct = Math.max(0, Math.min(100, (ev.loaded / ev.total) * 100));
+          const fill = document.getElementById('progressFill');
+          if (fill) fill.style.width = pct + '%';
+          setFooterProgressLabel('Subiendo… ' + Math.round(pct) + '%');
+        });
+      }
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const data = xhr.response || {};
+          const fileName = (data && (data.file || (data.url ? String(data.url).split('/').pop() : ''))) || '';
+          if (!fileName) {
+            alert('Subida ok pero respuesta inválida');
+            hideFooterProgress();
+            return;
+          }
+          const nextUrl = '/trim?media=' + encodeURIComponent(fileName);
+          setFooterProgressLabel('Cargando editor…');
+          if (window.htmx) {
+            window.htmx.ajax('GET', nextUrl, { target: 'main' });
+            try { window.history.pushState({}, '', nextUrl); } catch {}
+          } else {
+            window.location.href = nextUrl;
+          }
+        } else {
+          alert('Error subiendo archivo');
+          hideFooterProgress();
+        }
+      };
+      xhr.onerror = () => {
+        alert('Error de red subiendo archivo');
+        hideFooterProgress();
+      };
+      xhr.send(form);
+    }
+
+    function acceptFiles(list) {
+      if (!list || !list.length) return;
+      const file = list[0];
+      uploadLocalFile(file);
+    }
+
+    if (fileInput && !fileInput.__wired) {
+      fileInput.addEventListener('change', (e) => {
+        const files = e.target && e.target.files ? e.target.files : null;
+        acceptFiles(files);
+      });
+      fileInput.__wired = true;
+    }
+
+    if (dropZone && !dropZone.__wired) {
+      dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag'); });
+      dropZone.addEventListener('dragleave', () => { dropZone.classList.remove('drag'); });
+      dropZone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('drag');
+        const files = e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files : null;
+        acceptFiles(files);
+      });
+      dropZone.__wired = true;
+    }
+  }
 
   // --- Stage for Trim wiring ---
   async function handleGoTrimClick(e) {

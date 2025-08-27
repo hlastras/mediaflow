@@ -51,6 +51,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/trim", s.handleTrim)
 	s.mux.HandleFunc("/api/formats", s.handleFormats)
 	s.mux.HandleFunc("/api/download", s.handleDownload)
+	s.mux.HandleFunc("/api/upload", s.handleUpload)
 	s.mux.HandleFunc("/api/stage", s.handleStage)
 	s.mux.HandleFunc("/api/stage/start", s.handleStageStart)
 	s.mux.HandleFunc("/api/progress", s.handleProgress)
@@ -885,6 +886,64 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, p, time.Now(), f)
 }
 
+// --- Upload API ---
+// handleUpload receives a multipart/form-data file field named "file",
+// stores it under stagingRoot preserving extension, and returns JSON with the media URL.
+// Responds: {"id":"<id>", "url":"/media/<file>", "file":"<file>"}
+func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// Limit the in-memory portion; file content streams from temp files
+	if err := r.ParseMultipartForm(32 << 20); err != nil { // 32 MiB memory cap
+		http.Error(w, "bad multipart", http.StatusBadRequest)
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "file requerido", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	// Prepare staging path
+	root := stagingRoot()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		log.Printf("staging mkdir error: %v", err)
+		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
+		return
+	}
+
+	// Sanitize filename and preserve extension
+	orig := filepath.Base(strings.TrimSpace(header.Filename))
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(orig), "."))
+	if ext == "" {
+		// Fallback to mp4 if unknown
+		ext = "mp4"
+	}
+	id := newID()
+	fileName := "mediaflow-" + id + "." + ext
+	outPath := filepath.Join(root, fileName)
+
+	out, err := os.Create(outPath)
+	if err != nil {
+		log.Printf("upload create error: %v", err)
+		http.Error(w, "no se pudo almacenar archivo", http.StatusInternalServerError)
+		return
+	}
+	defer out.Close()
+
+	if _, err := io.Copy(out, file); err != nil {
+		log.Printf("upload write error: %v", err)
+		http.Error(w, "error guardando archivo", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	io.WriteString(w, fmt.Sprintf(`{"id":"%s","url":"/media/%s","file":"%s"}`, id, fileName, fileName))
+}
+
 func stagingRoot() string {
 	return filepath.Join(os.TempDir(), "mediaflow-staging")
 }
@@ -908,12 +967,26 @@ func contentTypeFor(container string) string {
 	switch strings.ToLower(container) {
 	case "mp4":
 		return "video/mp4"
+	case "m4v":
+		return "video/x-m4v"
 	case "mkv":
 		return "video/x-matroska"
 	case "webm":
 		return "video/webm"
+	case "mov":
+		return "video/quicktime"
 	case "mp3":
 		return "audio/mpeg"
+	case "m4a":
+		return "audio/mp4"
+	case "aac":
+		return "audio/aac"
+	case "wav":
+		return "audio/wav"
+	case "flac":
+		return "audio/flac"
+	case "ogg", "oga":
+		return "audio/ogg"
 	default:
 		return "application/octet-stream"
 	}
