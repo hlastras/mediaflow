@@ -35,8 +35,8 @@ header.app-header { grid-area: header; display:flex; align-items:center; justify
 aside.sidebar { grid-area: sidebar; background: var(--gradient-sidebar); border-right:1px solid var(--role-border); padding:14px 10px 12px 12px; position:sticky; top:0; height:100vh; overflow-y:auto; }
 .sidebar .app-name { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:16px; padding:8px; }
 .pipeline { display:grid; gap:8px; margin-top:8px; }
-.step { display:grid; grid-template-columns:32px 1fr; align-items:center; gap:10px; padding:10px; border-radius: var(--role-radius-sm); background: var(--role-surface); border:1px solid var(--role-border); cursor:pointer; transition: background .15s ease, border-color .15s ease, transform .08s ease; }
-.step:hover { border-color:#32405e; }
+.step { display:grid; grid-template-columns:32px 1fr; align-items:center; gap:10px; padding:10px; border-radius: var(--role-radius-sm); background: var(--role-surface); border:1px solid var(--role-border); cursor: default; transition: background .15s ease, border-color .15s ease, transform .08s ease; }
+.step:hover { border-color: var(--role-border); }
 .step.active { outline:2px solid var(--role-accent); background:#182033; }
 .step .icon { width:28px; height:28px; border-radius:8px; background:#1d2536; display:grid; place-items:center; color:#9db7ff; font-size:16px; }
 .step > div:nth-child(2) { min-width:0; }
