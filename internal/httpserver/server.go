@@ -196,6 +196,75 @@ type formatsViewData struct {
 	BestVideoID string
 }
 
+// hasFormatWarnings checks if stderr contains warnings about missing formats
+func hasFormatWarnings(stderr []byte) bool {
+	stderrStr := string(stderr)
+	// Check for the specific warnings mentioned in the user's example
+	patterns := []string{
+		"Some formats may be missing",
+		"nsig extraction failed",
+		"Some web client https formats have been skipped",
+	}
+	for _, pattern := range patterns {
+		if strings.Contains(stderrStr, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+// runYtDlpWithRetry executes yt-dlp with retry logic for format extraction failures
+func runYtDlpWithRetry(ctx context.Context, url string, maxRetries int) ([]byte, error) {
+	var lastErr error
+	var lastStderr []byte
+
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		if attempt > 0 {
+			// Exponential backoff: 1s, 2s, 4s
+			backoff := time.Duration(1<<uint(attempt-1)) * time.Second
+			log.Printf("yt-dlp retry %d/%d after %v due to format warnings", attempt+1, maxRetries, backoff)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(backoff):
+			}
+		}
+
+		cmd := exec.CommandContext(ctx, "yt-dlp", "-J", url)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+
+		out, err := cmd.Output()
+		stderrBytes := stderr.Bytes()
+
+		if err != nil {
+			lastErr = err
+			lastStderr = stderrBytes
+			if len(stderrBytes) > 0 {
+				log.Printf("yt-dlp attempt %d failed: %s", attempt+1, string(stderrBytes))
+			}
+			continue
+		}
+
+		// Success case - check if we should retry due to format warnings
+		if hasFormatWarnings(stderrBytes) && attempt < maxRetries-1 {
+			log.Printf("yt-dlp attempt %d succeeded but had format warnings: %s", attempt+1, string(stderrBytes))
+			lastErr = fmt.Errorf("format warnings detected")
+			lastStderr = stderrBytes
+			continue
+		}
+
+		// Either succeeded without warnings, or this was the last attempt
+		if len(stderrBytes) > 0 {
+			log.Printf("yt-dlp stderr (attempt %d): %s", attempt+1, string(stderrBytes))
+		}
+		return out, nil
+	}
+
+	// All attempts failed
+	return nil, fmt.Errorf("yt-dlp failed after %d attempts: %w (stderr: %s)", maxRetries, lastErr, string(lastStderr))
+}
+
 func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -216,14 +285,9 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "yt-dlp", "-J", url)
-	out, err := cmd.Output()
+	out, err := runYtDlpWithRetry(ctx, url, 3)
 	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
-			log.Printf("yt-dlp error: %s", string(ee.Stderr))
-		} else {
-			log.Printf("yt-dlp error: %v", err)
-		}
+		log.Printf("yt-dlp error after retries: %v", err)
 		http.Error(w, "No se pudo obtener formatos", http.StatusBadRequest)
 		log.Printf("/api/formats fail url=%q dur=%s", url, time.Since(start))
 		return
