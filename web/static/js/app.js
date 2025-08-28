@@ -52,6 +52,41 @@ function initMediaflowUI() {
     }
   }
 
+  // Sanitize YouTube URLs: remove playlist `list` param when pasting a single video URL
+  function sanitizeYouTubePlaylistParam(raw) {
+    const text = String(raw || '').trim().replace(/^@+/, '');
+    if (!text) return text;
+    let u = null;
+    try { u = new URL(text); } catch {}
+    if (!u && /^(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|youtu\.be)\//i.test(text)) {
+      try { u = new URL(/^https?:\/\//i.test(text) ? text : 'https://' + text); } catch {}
+    }
+    if (!u) return text;
+    const host = (u.hostname || '').toLowerCase();
+    const isYouTube = host.includes('youtube.com') || host.includes('youtu.be');
+    if (!isYouTube) return text;
+    const hasVideo = u.searchParams.has('v') || host.includes('youtu.be') || u.pathname === '/watch';
+    if (hasVideo && u.searchParams.has('list')) {
+      u.searchParams.delete('list');
+      return u.toString();
+    }
+    return text;
+  }
+
+  function wireUrlInputSanitizer() {
+    const input = document.getElementById('urlInput');
+    if (!input || input.__sanitized) return;
+    const applySanitize = () => {
+      const before = input.value;
+      const after = sanitizeYouTubePlaylistParam(before);
+      if (after !== before) input.value = after;
+    };
+    input.addEventListener('paste', () => setTimeout(applySanitize, 0));
+    input.addEventListener('blur', applySanitize);
+    input.addEventListener('change', applySanitize);
+    input.__sanitized = true;
+  }
+
   // Footer progress (backend-driven) ----------------------------------------
   function setFooterProgressLabel(text) {
     const lbl = document.getElementById('progressLabel');
@@ -105,6 +140,7 @@ function initMediaflowUI() {
   if (document.getElementById('modeUrl') || document.getElementById('modeUpload')) {
     setMode('url');
     updateActionButtons();
+    try { wireUrlInputSanitizer(); } catch {}
     // Prepare upload handlers if upload tab exists
     if (document.getElementById('modeUpload')) {
       try { wireUpload(); } catch {}
@@ -120,6 +156,7 @@ function initMediaflowUI() {
     if (document.getElementById('modeUrl') || document.getElementById('modeUpload')) {
       setMode('url');
       updateActionButtons();
+      try { wireUrlInputSanitizer(); } catch {}
       if (document.getElementById('modeUpload')) {
         try { wireUpload(); } catch {}
       }
