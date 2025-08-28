@@ -660,6 +660,8 @@ function initMediaflowUI() {
     const startTimeInput = document.getElementById('startTime');
     const endTimeInput = document.getElementById('endTime');
     const playSegmentBtn = document.getElementById('playSegmentBtn');
+    const startAtZeroBtn = document.getElementById('startAtZeroBtn');
+    const endAtEndBtn = document.getElementById('endAtEndBtn');
     const finishTrimBtn = document.getElementById('finishFromTrimBtn');
     if (!video || !ppBtn || !timeline) return;
 
@@ -767,20 +769,29 @@ function initMediaflowUI() {
         // Redraw peaks base first to clear previous overlay
         drawPeaks(decodedBuffer);
         if (!dur || dur <= 0) return;
-        const x1 = Math.max(0, Math.min(cw, (start / dur) * cw));
-        const x2 = Math.max(0, Math.min(cw, (end / dur) * cw));
-        const left = Math.min(x1, x2);
-        const right = Math.max(x1, x2);
+        const hasStart = Number.isFinite(start);
+        const hasEnd = Number.isFinite(end);
+        const x1 = hasStart ? Math.max(0, Math.min(cw, (start / dur) * cw)) : NaN;
+        const x2 = hasEnd ? Math.max(0, Math.min(cw, (end / dur) * cw)) : NaN;
+        const left = (hasStart && hasEnd) ? Math.min(x1, x2) : (hasStart ? x1 : x2);
+        const right = (hasStart && hasEnd) ? Math.max(x1, x2) : (hasStart ? x1 : x2);
         ctx2.save();
         ctx2.scale(dpr, dpr);
-        // Fill segment
-        ctx2.fillStyle = 'rgba(248, 113, 113, 0.35)';
-        ctx2.fillRect(left, 0, Math.max(0, right - left), ch);
-        // Borders
         const danger = (getComputedStyle(document.documentElement).getPropertyValue('--role-danger') || '#ef4444').trim() || '#ef4444';
+        // If both set, fill area and draw both borders
+        if (hasStart && hasEnd) {
+          ctx2.fillStyle = 'rgba(248, 113, 113, 0.35)';
+          ctx2.fillRect(left, 0, Math.max(0, right - left), ch);
+          ctx2.fillStyle = danger;
+          ctx2.fillRect(left - 1, 0, 2, ch);
+          ctx2.fillRect(right - 1, 0, 2, ch);
+          ctx2.restore();
+          return;
+        }
+        // Only one bound set: draw a single vertical line
         ctx2.fillStyle = danger;
-        ctx2.fillRect(left - 1, 0, 2, ch);
-        ctx2.fillRect(right - 1, 0, 2, ch);
+        const x = hasStart ? x1 : (hasEnd ? x2 : NaN);
+        if (Number.isFinite(x)) ctx2.fillRect(x - 1, 0, 2, ch);
         ctx2.restore();
       }
 
@@ -825,8 +836,9 @@ function initMediaflowUI() {
     video.addEventListener('pause', () => setPlayIcon(false));
     // Toggle playhead visibility on playback state and drive with rAF for smoothness
     let playheadRAF = 0;
+    const showPlayhead = !!waveCanvas; // Only show playhead in audio mode
     function loopPlayhead() {
-      if (!playhead || !video || !video.duration || !playerBox) { playheadRAF = 0; return; }
+      if (!showPlayhead || !playhead || !video || !video.duration || !playerBox) { playheadRAF = 0; return; }
       const rect = playerBox.getBoundingClientRect();
       const x = (video.currentTime / video.duration) * rect.width;
       playhead.style.transform = 'translateX(' + x + 'px)';
@@ -835,9 +847,9 @@ function initMediaflowUI() {
     function stopPlayheadLoop() {
       if (playheadRAF) { cancelAnimationFrame(playheadRAF); playheadRAF = 0; }
     }
-    video.addEventListener('play', () => { if (playhead) playhead.style.display = ''; if (!playheadRAF) loopPlayhead(); });
-    video.addEventListener('pause', () => { if (playhead) playhead.style.display = 'none'; stopPlayheadLoop(); });
-    video.addEventListener('ended', () => { if (playhead) playhead.style.display = 'none'; stopPlayheadLoop(); });
+    video.addEventListener('play', () => { if (showPlayhead && playhead) playhead.style.display = ''; if (showPlayhead && !playheadRAF) loopPlayhead(); });
+    video.addEventListener('pause', () => { if (showPlayhead && playhead) playhead.style.display = 'none'; stopPlayheadLoop(); });
+    video.addEventListener('ended', () => { if (showPlayhead && playhead) playhead.style.display = 'none'; stopPlayheadLoop(); });
 
     // Timeline click-to-seek
     function seekFromEvent(ev) {
@@ -846,7 +858,7 @@ function initMediaflowUI() {
       const x = Math.min(Math.max(ev.clientX - rect.left, 0), rect.width);
       const ratio = x / rect.width;
       video.currentTime = ratio * video.duration;
-      if (playhead && playerBox) {
+      if (showPlayhead && playhead && playerBox) {
         const pRect = playerBox.getBoundingClientRect();
         playhead.style.transform = 'translateX(' + (ratio * pRect.width) + 'px)';
       }
@@ -869,12 +881,13 @@ function initMediaflowUI() {
       }
     });
 
-    // --- Trim selection state ---
-    let selStart = 0; // seconds
-    let selEnd = 0;   // seconds (init to 0, set to duration on metadata)
+    // --- Trim selection state (null = unset) ---
+    let selStart = null; // seconds or null
+    let selEnd = null;   // seconds or null
 
     function secondsToInput(v) {
       // mm:ss:ms (3-digit ms)
+      if (typeof v !== 'number' || !Number.isFinite(v)) return '-';
       const sign = v < 0 ? '-' : '';
       v = Math.max(0, Math.abs(v));
       const m = Math.floor(v / 60);
@@ -887,7 +900,7 @@ function initMediaflowUI() {
     function inputToSeconds(text) {
       // Accept mm:ss:ms or hh:mm:ss.ms gracefully
       const t = String(text || '').trim();
-      if (!t) return 0;
+      if (!t || t === '-' || t === '—') return NaN;
       if (t.includes(':')) {
         const parts = t.split(':');
         if (parts.length === 3) {
@@ -903,25 +916,39 @@ function initMediaflowUI() {
         }
       }
       // seconds float fallback
-      return parseFloat(t) || 0;
+      const val = parseFloat(t);
+      return Number.isFinite(val) ? val : NaN;
     }
 
     function clampSelection() {
       const dur = Number.isFinite(video.duration) ? video.duration : 0;
-      selStart = Math.max(0, Math.min(selStart, dur));
-      selEnd = Math.max(selStart, Math.min(selEnd, dur));
+      if (Number.isFinite(selStart)) selStart = Math.max(0, Math.min(selStart, dur));
+      if (Number.isFinite(selEnd)) selEnd = Math.max(0, Math.min(selEnd, dur));
+      if (Number.isFinite(selStart) && Number.isFinite(selEnd) && selEnd < selStart) selEnd = selStart;
     }
 
     function updateSegmentUI() {
       const dur = video.duration || 0;
-      const leftPct = dur ? (selStart / dur) * 100 : 0;
-      const rightPct = dur ? (100 - (selEnd / dur) * 100) : 0;
+      const startSet = Number.isFinite(selStart) && dur > 0;
+      const endSet = Number.isFinite(selEnd) && dur > 0;
+      const hasBoth = startSet && endSet;
+      const leftPct = startSet ? (selStart / dur) * 100 : 0;
+      const rightPct = endSet ? (100 - (selEnd / dur) * 100) : 0;
       if (seg) {
-        seg.style.left = leftPct + '%';
-        seg.style.right = rightPct + '%';
+        seg.style.display = hasBoth ? '' : 'none';
+        if (hasBoth) {
+          seg.style.left = leftPct + '%';
+          seg.style.right = rightPct + '%';
+        }
       }
-      if (handleStart) handleStart.style.left = leftPct + '%';
-      if (handleEnd) handleEnd.style.right = rightPct + '%';
+      if (handleStart) {
+        handleStart.style.display = startSet ? '' : 'none';
+        if (startSet) handleStart.style.left = leftPct + '%';
+      }
+      if (handleEnd) {
+        handleEnd.style.display = endSet ? '' : 'none';
+        if (endSet) handleEnd.style.right = rightPct + '%';
+      }
       // Waveform overlay (audio mode)
       if (waveCanvas && waveCanvas.__drawSelection) {
         waveCanvas.__getSelection = () => [selStart, selEnd, dur];
@@ -935,20 +962,21 @@ function initMediaflowUI() {
     }
 
     function setSelection(startSec, endSec) {
-      selStart = startSec;
-      selEnd = endSec;
+      selStart = (typeof startSec === 'number' && Number.isFinite(startSec)) ? startSec : (startSec === null ? null : selStart);
+      selEnd = (typeof endSec === 'number' && Number.isFinite(endSec)) ? endSec : (endSec === null ? null : selEnd);
       clampSelection();
       updateSegmentUI();
       updateInputsFromSelection();
     }
 
-    // Default full range on metadata
-    function initFullSelection() {
-      const dur = video.duration || 0;
-      if (dur > 0) setSelection(0, dur);
+    // Default: no selection on metadata
+    function initNoSelection() {
+      selStart = null; selEnd = null;
+      updateSegmentUI();
+      updateInputsFromSelection();
     }
-    if (video.readyState >= 1) initFullSelection();
-    video.addEventListener('loadedmetadata', initFullSelection);
+    if (video.readyState >= 1) initNoSelection();
+    video.addEventListener('loadedmetadata', initNoSelection);
 
     // In audio mode, allow timeline scrub to also reflect on waveform visually (optional highlight)
     if (waveCanvas) {
@@ -961,23 +989,33 @@ function initMediaflowUI() {
     if (document.getElementById('markStartBtn')) {
       document.getElementById('markStartBtn').addEventListener('click', (e) => {
         e.preventDefault();
-        setSelection(video.currentTime || 0, selEnd || (video.duration || 0));
+        setSelection(video.currentTime || 0, selEnd);
       });
     }
     if (document.getElementById('markEndBtn')) {
       document.getElementById('markEndBtn').addEventListener('click', (e) => {
         e.preventDefault();
-        const dur = video.duration || 0;
-        const end = Math.max(video.currentTime || 0, selStart);
-        setSelection(selStart, end > 0 ? end : dur);
+        setSelection(selStart, video.currentTime || 0);
       });
     }
+
+    // Quick-set: start=0, end=duration
+    startAtZeroBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      setSelection(0, selEnd);
+    });
+    endAtEndBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      const apply = () => setSelection(selStart, video.duration || 0);
+      if (video.readyState >= 1 && Number.isFinite(video.duration) && (video.duration || 0) > 0) apply();
+      else video.addEventListener('loadedmetadata', apply, { once: true });
+    });
 
     // Button: Reproducir Corte (toggle)
     playSegmentBtn?.addEventListener('click', (e) => {
       e.preventDefault();
       const dur = video.duration || 0;
-      if (dur <= 0) return;
+      if (!(Number.isFinite(selStart) && Number.isFinite(selEnd)) || dur <= 0) return;
       // If currently playing within the segment, toggle to pause
       if (!video.paused && video.currentTime >= selStart - 0.02 && video.currentTime <= selEnd + 0.02 && isSegmentPlaying) {
         video.pause();
@@ -992,11 +1030,10 @@ function initMediaflowUI() {
 
     // Inputs: manual precision
     function syncFromInputs() {
-      const dur = video.duration || 0;
       const s = inputToSeconds(startTimeInput?.value);
       const e = inputToSeconds(endTimeInput?.value);
-      const start = Number.isFinite(s) ? s : 0;
-      const end = Number.isFinite(e) && e > 0 ? e : dur;
+      const start = Number.isFinite(s) ? s : null;
+      const end = Number.isFinite(e) ? e : null;
       setSelection(start, end);
     }
     startTimeInput?.addEventListener('change', syncFromInputs);
@@ -1014,9 +1051,9 @@ function initMediaflowUI() {
         if (src) media = src.split('/').pop();
       }
       if (!media) { alert('No hay medio preparado.'); return; }
-      const dur = video.duration || 0;
-      const start = selStart || 0;
-      const end = selEnd || dur;
+      if (!(Number.isFinite(selStart) && Number.isFinite(selEnd))) { alert('Debes establecer inicio y fin del corte.'); return; }
+      const start = selStart;
+      const end = selEnd;
       if (!(end > start)) { alert('Rango inválido.'); return; }
       const form = document.createElement('form');
       form.method = 'POST';

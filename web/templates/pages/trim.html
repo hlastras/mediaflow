@@ -28,9 +28,9 @@
         </button>
         <div class="timeline" id="timeline">
           <div class="tl-progress" id="tlProgress"></div>
-          <div class="tl-segment" id="segment" style="left: 0%; right: 0%;"></div>
-          <div class="handle start" id="handleStart" style="left: 0%;"></div>
-          <div class="handle end" id="handleEnd" style="right: 0%;"></div>
+          <div class="tl-segment" id="segment" style="display:none;"></div>
+          <div class="handle start" id="handleStart" style="display:none;"></div>
+          <div class="handle end" id="handleEnd" style="display:none;"></div>
         </div>
       </div>
     </div>
@@ -40,13 +40,15 @@
     <div class="control-block">
       <div class="control-flex">
         <button class="btn" id="markStartBtn">Corte Inicial</button>
-        <input class="input time-input" id="startTime" value="00:00:000" />
+        <input class="input time-input" id="startTime" value="-" />
+        <button class="btn ghost" id="startAtZeroBtn" title="Desde el inicio">⟵ Inicio</button>
       </div>
     </div>
     <div class="control-block">
       <div class="control-flex">
         <button class="btn" id="markEndBtn">Corte Final</button>
-        <input class="input time-input" id="endTime" value="00:00:000" />
+        <input class="input time-input" id="endTime" value="-" />
+        <button class="btn ghost" id="endAtEndBtn" title="Hasta el final">Fin ⟶</button>
       </div>
     </div>
     <div class="control-block">
