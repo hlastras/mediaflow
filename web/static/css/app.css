@@ -133,7 +133,7 @@ footer.app-footer { grid-area: footer; display:flex; align-items:center; gap:12p
 .controls { display:grid; grid-template-columns: 1fr 1fr auto; gap:10px; align-items:center; }
 .control-block { background: var(--role-surface-alt); border:1px solid var(--role-border); border-radius:12px; padding:10px; display:grid; gap:6px; }
 .control-flex { display:flex; gap:12px; align-items:center; justify-content:center; }
-.time-input { width:160px; }
+.time-input { width:110px; }
 .controls .input { background: var(--role-surface); border-color: var(--role-border); box-shadow: inset 0 0 0 1px rgba(42,53,80,.15); }
 .controls .btn { background: var(--gradient-ctrl); border-color:#2a3550; }
 .control-flex .btn, .control-flex .input { height:42px; }

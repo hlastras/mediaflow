@@ -659,7 +659,9 @@ function initMediaflowUI() {
     const handleEnd = document.getElementById('handleEnd');
     const startTimeInput = document.getElementById('startTime');
     const endTimeInput = document.getElementById('endTime');
+    const playStartBtn = document.getElementById('playStartBtn');
     const playSegmentBtn = document.getElementById('playSegmentBtn');
+    const playEndBtn = document.getElementById('playEndBtn');
     const startAtZeroBtn = document.getElementById('startAtZeroBtn');
     const endAtEndBtn = document.getElementById('endAtEndBtn');
     const finishTrimBtn = document.getElementById('finishFromTrimBtn');
@@ -867,16 +869,18 @@ function initMediaflowUI() {
 
     // Update progress bar
     let isSegmentPlaying = false;
+    let segmentStopAt = null; // number|null
     video.addEventListener('timeupdate', () => {
       if (progress && video.duration) {
         progress.style.width = (video.currentTime / video.duration) * 100 + '%';
       }
       // Stop exactly at segment end when in segment mode
-      if (isSegmentPlaying && video.duration) {
-        if (video.currentTime >= selEnd - 0.02) { // 20ms tolerance
+      if (isSegmentPlaying && video.duration && Number.isFinite(segmentStopAt)) {
+        if (video.currentTime >= segmentStopAt - 0.02) { // 20ms tolerance
           video.pause();
-          video.currentTime = selEnd;
+          video.currentTime = segmentStopAt;
           isSegmentPlaying = false;
+          segmentStopAt = null;
         }
       }
     });
@@ -1011,21 +1015,43 @@ function initMediaflowUI() {
       else video.addEventListener('loadedmetadata', apply, { once: true });
     });
 
-    // Button: Reproducir Corte (toggle)
-    playSegmentBtn?.addEventListener('click', (e) => {
-      e.preventDefault();
+    function playRange(start, stop) {
       const dur = video.duration || 0;
-      if (!(Number.isFinite(selStart) && Number.isFinite(selEnd)) || dur <= 0) return;
-      // If currently playing within the segment, toggle to pause
-      if (!video.paused && video.currentTime >= selStart - 0.02 && video.currentTime <= selEnd + 0.02 && isSegmentPlaying) {
+      if (!Number.isFinite(start) || !Number.isFinite(stop) || dur <= 0) return;
+      const s = Math.max(0, Math.min(start, dur));
+      const e = Math.max(0, Math.min(stop, dur));
+      if (!(e > s)) return;
+      if (!video.paused && isSegmentPlaying && Math.abs(video.currentTime - s) < 0.05 && Math.abs(segmentStopAt - e) < 0.05) {
         video.pause();
         isSegmentPlaying = false;
+        segmentStopAt = null;
         return;
       }
-      // Start segment playback from selStart
       isSegmentPlaying = true;
-      video.currentTime = Math.min(Math.max(selStart, 0), dur);
+      segmentStopAt = e;
+      video.currentTime = s;
       video.play();
+    }
+
+    // Buttons: reproducir inicio (3s), todo, final (3s)
+    playStartBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (!(Number.isFinite(selStart) && Number.isFinite(selEnd))) return;
+      const s = selStart;
+      const eStop = Math.min(selStart + 3, selEnd);
+      playRange(s, eStop);
+    });
+    playSegmentBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (!(Number.isFinite(selStart) && Number.isFinite(selEnd))) return;
+      playRange(selStart, selEnd);
+    });
+    playEndBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (!(Number.isFinite(selStart) && Number.isFinite(selEnd))) return;
+      const s = Math.max(selEnd - 3, selStart);
+      const eStop = selEnd;
+      playRange(s, eStop);
     });
 
     // Inputs: manual precision
