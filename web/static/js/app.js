@@ -657,6 +657,9 @@ function initMediaflowUI() {
     const seg = document.getElementById('segment');
     const handleStart = document.getElementById('handleStart');
     const handleEnd = document.getElementById('handleEnd');
+    // Waveform overlay handles (only for audio mode)
+    const waveformHandleStart = document.getElementById('waveformHandleStart');
+    const waveformHandleEnd = document.getElementById('waveformHandleEnd');
     const startTimeInput = document.getElementById('startTime');
     const endTimeInput = document.getElementById('endTime');
     const playStartBtn = document.getElementById('playStartBtn');
@@ -938,6 +941,8 @@ function initMediaflowUI() {
       const hasBoth = startSet && endSet;
       const leftPct = startSet ? (selStart / dur) * 100 : 0;
       const rightPct = endSet ? (100 - (selEnd / dur) * 100) : 0;
+
+      // Timeline elements (always visible)
       if (seg) {
         seg.style.display = hasBoth ? '' : 'none';
         if (hasBoth) {
@@ -953,7 +958,21 @@ function initMediaflowUI() {
         handleEnd.style.display = endSet ? '' : 'none';
         if (endSet) handleEnd.style.right = rightPct + '%';
       }
-      // Waveform overlay (audio mode)
+
+      // Waveform overlay elements (only for audio mode)
+      if (waveCanvas && waveformHandleStart && waveformHandleEnd) {
+        // Position waveform handles
+        if (waveformHandleStart) {
+          waveformHandleStart.style.display = startSet ? '' : 'none';
+          if (startSet) waveformHandleStart.style.left = leftPct + '%';
+        }
+        if (waveformHandleEnd) {
+          waveformHandleEnd.style.display = endSet ? '' : 'none';
+          if (endSet) waveformHandleEnd.style.right = rightPct + '%';
+        }
+      }
+
+      // Canvas waveform overlay
       if (waveCanvas && waveCanvas.__drawSelection) {
         waveCanvas.__getSelection = () => [selStart, selEnd, dur];
         try { waveCanvas.__drawSelection(selStart, selEnd, dur); } catch {}
@@ -1096,6 +1115,159 @@ function initMediaflowUI() {
       form.submit();
       setTimeout(() => form.remove(), 1000);
     });
+
+    // --- Draggable handles (timeline and waveform) ---
+    let isDragging = false;
+    let draggedHandle = null;
+    let initialX = 0;
+    let initialHandlePos = 0;
+    let dragContainer = null; // timeline or playerBox
+
+    function getHandlePosition(handle) {
+      const container = dragContainer || (handle.closest('#timeline') ? timeline : playerBox);
+      const rect = container.getBoundingClientRect();
+      const handleRect = handle.getBoundingClientRect();
+      return handleRect.left - rect.left;
+    }
+
+    function setHandlePosition(handle, position) {
+      const container = dragContainer || (handle.closest('#timeline') ? timeline : playerBox);
+      const rect = container.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, position / rect.width));
+      const time = ratio * (video.duration || 0);
+
+      if (handle.id === 'handleStart' || handle.id === 'waveformHandleStart') {
+        setSelection(time, selEnd);
+      } else if (handle.id === 'handleEnd' || handle.id === 'waveformHandleEnd') {
+        setSelection(selStart, time);
+      }
+    }
+
+    function startDrag(e, handle) {
+      e.preventDefault();
+      e.stopPropagation();
+      isDragging = true;
+      draggedHandle = handle;
+      dragContainer = handle.closest('#timeline') ? timeline : playerBox;
+      initialX = e.clientX;
+      initialHandlePos = getHandlePosition(handle);
+      document.body.style.cursor = 'ew-resize';
+      handle.style.cursor = 'ew-resize';
+
+      // Add visual feedback
+      handle.classList.add('dragging');
+      playerBox.classList.add('dragging');
+    }
+
+    function handleDrag(e) {
+      if (!isDragging || !draggedHandle) return;
+
+      e.preventDefault();
+      const deltaX = e.clientX - initialX;
+      const newPos = initialHandlePos + deltaX;
+      setHandlePosition(draggedHandle, newPos);
+    }
+
+    function stopDrag(e) {
+      if (!isDragging) return;
+
+      e.preventDefault();
+      isDragging = false;
+      document.body.style.cursor = '';
+      if (draggedHandle) {
+        draggedHandle.style.cursor = '';
+        draggedHandle.classList.remove('dragging');
+      }
+      draggedHandle = null;
+      dragContainer = null;
+      playerBox.classList.remove('dragging');
+    }
+
+    // Add event listeners for timeline handles
+    if (handleStart) handleStart.addEventListener('mousedown', (e) => startDrag(e, handleStart));
+    if (handleEnd) handleEnd.addEventListener('mousedown', (e) => startDrag(e, handleEnd));
+
+    // Add event listeners for waveform handles (only if they exist)
+    if (waveformHandleStart) waveformHandleStart.addEventListener('mousedown', (e) => startDrag(e, waveformHandleStart));
+    if (waveformHandleEnd) waveformHandleEnd.addEventListener('mousedown', (e) => startDrag(e, waveformHandleEnd));
+
+    // Global mouse events
+    document.addEventListener('mousemove', handleDrag);
+    document.addEventListener('mouseup', stopDrag);
+
+    // Prevent text selection during drag
+    document.addEventListener('selectstart', (e) => {
+      if (isDragging) e.preventDefault();
+    });
+
+    // --- Drag and drop selection on waveform ---
+    if (waveCanvas) {
+      let isSelecting = false;
+      let selectionStart = 0;
+      let selectionEnd = 0;
+
+      function getWaveformRect() {
+        return waveCanvas.getBoundingClientRect();
+      }
+
+      function startSelection(e) {
+        // Don't start selection if we're already dragging a handle
+        if (isDragging) return;
+
+        e.preventDefault();
+        const rect = getWaveformRect();
+        const x = e.clientX - rect.left;
+        const ratio = x / rect.width;
+        const time = ratio * (video.duration || 0);
+
+        isSelecting = true;
+        selectionStart = time;
+        selectionEnd = time;
+
+        // Clear previous selection
+        setSelection(null, null);
+
+        waveCanvas.style.cursor = 'crosshair';
+        playerBox.classList.add('dragging');
+      }
+
+      function updateSelection(e) {
+        if (!isSelecting || isDragging) return;
+
+        e.preventDefault();
+        const rect = getWaveformRect();
+        const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const ratio = x / rect.width;
+        const time = ratio * (video.duration || 0);
+
+        selectionEnd = time;
+
+        // Update selection in real-time
+        const start = Math.min(selectionStart, selectionEnd);
+        const end = Math.max(selectionStart, selectionEnd);
+        setSelection(start, end);
+      }
+
+      function finishSelection(e) {
+        if (!isSelecting) return;
+
+        e.preventDefault();
+        isSelecting = false;
+        waveCanvas.style.cursor = '';
+        playerBox.classList.remove('dragging');
+
+        // Ensure selection is valid
+        if (Math.abs(selectionEnd - selectionStart) < 0.1) {
+          // If selection is too small, clear it
+          setSelection(null, null);
+        }
+      }
+
+      // Handle mouse events on waveform
+      waveCanvas.addEventListener('mousedown', startSelection);
+      document.addEventListener('mousemove', updateSelection);
+      document.addEventListener('mouseup', finishSelection);
+    }
 
     // Initialize state
     setPlayIcon(!video.paused && !video.ended);

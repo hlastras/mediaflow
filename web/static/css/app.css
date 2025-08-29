@@ -161,4 +161,81 @@ footer.app-footer { grid-area: footer; display:flex; align-items:center; gap:12p
 :root[data-theme="light"] .btn.success { background: var(--gradient-success); border-color:#10b981; color:#0b1a13; }
 :root[data-theme="light"] .btn.warn { background: var(--gradient-warn); }
 
+/* Enhanced drag and drop interactions for audio trim */
+.handle.dragging {
+  background: var(--role-accent) !important;
+  box-shadow: 0 0 8px rgba(154, 162, 255, 0.6);
+  transform: scaleX(1.5);
+  z-index: 10;
+}
+
+.handle:hover {
+  background: var(--role-accent);
+  box-shadow: 0 0 4px rgba(154, 162, 255, 0.4);
+}
+
+#waveCanvas {
+  cursor: crosshair;
+  transition: cursor 0.1s ease;
+}
+
+#waveCanvas.dragging {
+  cursor: ew-resize;
+}
+
+/* Selection feedback for waveform */
+.waveform-selection {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(248, 113, 113, 0.2);
+  border-left: 2px solid var(--role-danger);
+  border-right: 2px solid var(--role-danger);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Prevent text selection during interactions */
+.player-shell.dragging {
+  user-select: none;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+}
+
+/* Waveform overlay handles for audio mode */
+.waveform-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--role-danger);
+  cursor: ew-resize;
+  z-index: 5;
+  opacity: 0.8;
+  transition: all 0.1s ease;
+}
+
+.waveform-handle:hover {
+  background: var(--role-accent);
+  opacity: 1;
+  box-shadow: 0 0 4px rgba(154, 162, 255, 0.4);
+}
+
+.waveform-handle.dragging {
+  background: var(--role-accent) !important;
+  box-shadow: 0 0 8px rgba(154, 162, 255, 0.6);
+  transform: scaleX(1.2);
+  z-index: 10;
+  opacity: 1;
+}
+
+.waveform-handle.start {
+  border-radius: 2px 0 0 2px;
+}
+
+.waveform-handle.end {
+  border-radius: 0 2px 2px 0;
+}
+
 

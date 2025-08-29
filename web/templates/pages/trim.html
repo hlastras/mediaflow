@@ -12,6 +12,9 @@
             <canvas id="waveCanvas" style="position:absolute; inset:0; width:100%; height:100%;"></canvas>
             <audio id="trimPlayer" preload="metadata" src="{{ .MediaURL }}" style="position:absolute; left:-9999px; top:-9999px; width:1px; height:1px;"></audio>
             <div id="playhead" class="playhead" style="display:none;"></div>
+            <!-- Draggable handles for waveform overlay -->
+            <div class="waveform-handle start" id="waveformHandleStart" style="display:none;"></div>
+            <div class="waveform-handle end" id="waveformHandleEnd" style="display:none;"></div>
           {{ else }}
             <video id="trimPlayer" preload="metadata">
               <source src="{{ .MediaURL }}" type="video/mp4" />
