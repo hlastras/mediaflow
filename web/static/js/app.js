@@ -773,11 +773,9 @@ function initMediaflowUI() {
         updateZoomUI();
       }
 
-      function updateZoomUI() {
-        // Redraw waveform with new zoom
-        draw();
-
-        // Update UI elements positions
+      async function updateZoomUI() {
+        // Redraw waveform with new zoom, then update overlay/handles to avoid clearing them
+        await draw();
         updateSegmentUI();
       }
 
@@ -964,13 +962,12 @@ function initMediaflowUI() {
       waveCanvas.addEventListener('wheel', handleWheel, { passive: false });
 
       const ro = new ResizeObserver(() => {
-        draw();
-        try {
-          if (waveCanvas.__getSelection) {
-            const s = waveCanvas.__getSelection();
-            if (s && s.length === 3) drawOverlay(s[0], s[1], s[2]);
-          }
-        } catch {}
+        // Ensure base waveform is redrawn first, then update overlay/handles
+        Promise.resolve(draw()).then(() => {
+          try {
+            updateSegmentUI();
+          } catch {}
+        });
       });
       try { ro.observe(playerBox); } catch {}
 
@@ -1241,14 +1238,24 @@ function initMediaflowUI() {
 
       // Waveform overlay elements (only for audio mode)
       if (waveCanvas && waveformHandleStart && waveformHandleEnd) {
-        // Position waveform handles
+        const rect = waveCanvas.getBoundingClientRect();
+        const xStart = startSet
+          ? (waveCanvas.__timeToCanvasX ? waveCanvas.__timeToCanvasX(selStart) : (selStart / dur) * rect.width)
+          : NaN;
+        const xEnd = endSet
+          ? (waveCanvas.__timeToCanvasX ? waveCanvas.__timeToCanvasX(selEnd) : (selEnd / dur) * rect.width)
+          : NaN;
+
+        const leftPctCanvas = Number.isFinite(xStart) ? (xStart / rect.width) * 100 : 0;
+        const rightPctCanvas = Number.isFinite(xEnd) ? (100 - (xEnd / rect.width) * 100) : 0;
+
         if (waveformHandleStart) {
           waveformHandleStart.style.display = startSet ? '' : 'none';
-          if (startSet) waveformHandleStart.style.left = leftPct + '%';
+          if (startSet) waveformHandleStart.style.left = leftPctCanvas + '%';
         }
         if (waveformHandleEnd) {
           waveformHandleEnd.style.display = endSet ? '' : 'none';
-          if (endSet) waveformHandleEnd.style.right = rightPct + '%';
+          if (endSet) waveformHandleEnd.style.right = rightPctCanvas + '%';
         }
       }
 
@@ -1414,7 +1421,15 @@ function initMediaflowUI() {
       const container = dragContainer || (handle.closest('#timeline') ? timeline : playerBox);
       const rect = container.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, position / rect.width));
-      const time = ratio * (video.duration || 0);
+      let time;
+      // When dragging over waveform (playerBox), use zoom viewport to map ratio→time
+      if (container === playerBox && waveCanvas && waveCanvas.__getZoomState) {
+        const z = waveCanvas.__getZoomState();
+        const vd = Math.max(0, (z.viewportEnd - z.viewportStart) || 0);
+        time = z.viewportStart + ratio * vd;
+      } else {
+        time = ratio * (video.duration || 0);
+      }
 
       if (handle.id === 'handleStart' || handle.id === 'waveformHandleStart') {
         setSelection(time, selEnd);
