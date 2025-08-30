@@ -693,6 +693,14 @@ function initMediaflowUI() {
       let decodedBuffer = null;
       let drawing = false;
 
+      // Zoom state
+      let zoomState = {
+        level: 1.0,        // 1.0 = no zoom, >1.0 = zoomed in
+        viewportStart: 0,  // Start time of visible area (seconds)
+        viewportEnd: 0,    // End time of visible area (seconds)
+        maxZoom: 50.0      // Maximum zoom level
+      };
+
       async function ensureDecoded() {
         if (decodedBuffer) return decodedBuffer;
         try {
@@ -711,6 +719,84 @@ function initMediaflowUI() {
         return decodedBuffer;
       }
 
+      // Zoom functions
+      function resetZoom() {
+        const duration = video.duration || 0;
+        zoomState.level = 1.0;
+        zoomState.viewportStart = 0;
+        zoomState.viewportEnd = duration;
+        updateZoomUI();
+      }
+
+      function zoomAt(mouseX, zoomFactor) {
+        const rect = waveCanvas.getBoundingClientRect();
+        const duration = video.duration || 0;
+        if (duration <= 0) return;
+
+        // Calculate mouse position in time (relative to current viewport)
+        const viewportDuration = zoomState.viewportEnd - zoomState.viewportStart;
+        const mouseTime = zoomState.viewportStart + (mouseX / rect.width) * viewportDuration;
+
+        // Calculate new zoom level
+        const newZoomLevel = Math.max(1.0, Math.min(zoomState.maxZoom, zoomState.level * zoomFactor));
+
+        // If zooming out to level 1, reset to full view
+        if (newZoomLevel === 1.0) {
+          resetZoom();
+          return;
+        }
+
+        // Calculate new viewport duration
+        const newViewportDuration = duration / newZoomLevel;
+
+        // Keep mouse position as the pivot point (fixed anchor)
+        // The mouse position should remain at the same relative position in the canvas
+        const mouseRatio = mouseX / rect.width; // 0 to 1, where mouse is on canvas
+
+        // Calculate new viewport to keep mouse position fixed
+        let newStart = mouseTime - mouseRatio * newViewportDuration;
+        let newEnd = mouseTime + (1 - mouseRatio) * newViewportDuration;
+
+        // Clamp to audio boundaries
+        if (newStart < 0) {
+          newStart = 0;
+          newEnd = newViewportDuration;
+        }
+        if (newEnd > duration) {
+          newEnd = duration;
+          newStart = Math.max(0, duration - newViewportDuration);
+        }
+
+        zoomState.level = newZoomLevel;
+        zoomState.viewportStart = newStart;
+        zoomState.viewportEnd = newEnd;
+        updateZoomUI();
+      }
+
+      function updateZoomUI() {
+        // Redraw waveform with new zoom
+        draw();
+
+        // Update UI elements positions
+        updateSegmentUI();
+      }
+
+      function timeToCanvasX(time) {
+        const rect = waveCanvas.getBoundingClientRect();
+        const viewportDuration = zoomState.viewportEnd - zoomState.viewportStart;
+        if (viewportDuration <= 0) return 0;
+
+        const relativeTime = time - zoomState.viewportStart;
+        return (relativeTime / viewportDuration) * rect.width;
+      }
+
+      function canvasXToTime(x) {
+        const rect = waveCanvas.getBoundingClientRect();
+        const viewportDuration = zoomState.viewportEnd - zoomState.viewportStart;
+        const ratio = x / rect.width;
+        return zoomState.viewportStart + ratio * viewportDuration;
+      }
+
       function drawPeaks(buffer) {
         if (!buffer) return;
         if (drawing) return;
@@ -724,16 +810,30 @@ function initMediaflowUI() {
         ctx2.save();
         ctx2.scale(dpr, dpr);
         ctx2.clearRect(0, 0, cw, ch);
+
         // Background subtle
         ctx2.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--role-surface-alt') || '#0e1422';
         ctx2.fillRect(0, 0, cw, ch);
-        // Compute peaks per pixel
+
+        const duration = video.duration || buffer.duration || 0;
+        const sampleRate = buffer.sampleRate;
         const channelDataL = buffer.getChannelData(0);
         const channelDataR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
-        const samples = channelDataL.length;
-        const blockSize = Math.max(1, Math.floor(samples / cw));
+        const totalSamples = channelDataL.length;
+
+        // Calculate which samples to show based on zoom
+        const viewportDuration = zoomState.viewportEnd - zoomState.viewportStart;
+        const samplesPerSecond = totalSamples / duration;
+        const viewportStartSample = Math.floor(zoomState.viewportStart * samplesPerSecond);
+        const viewportEndSample = Math.floor(zoomState.viewportEnd * samplesPerSecond);
+        const viewportSamples = viewportEndSample - viewportStartSample;
+
+        // Samples per pixel for the zoomed view
+        const blockSize = Math.max(1, Math.floor(viewportSamples / cw));
         const amp = ch / 2 * 0.95;
+
         ctx2.translate(0, ch / 2);
+
         // Grid line
         ctx2.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--role-border') || '#283046';
         ctx2.lineWidth = 1;
@@ -741,14 +841,20 @@ function initMediaflowUI() {
         ctx2.moveTo(0, 0);
         ctx2.lineTo(cw, 0);
         ctx2.stroke();
+
         // Wave color
         ctx2.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--role-accent') || '#6aa3ff';
+
         for (let x = 0; x < cw; x++) {
-          const start = x * blockSize;
+          // Map canvas x position to sample position in the viewport
+          const samplePos = viewportStartSample + Math.floor((x / cw) * viewportSamples);
+          const start = Math.max(0, samplePos);
+          const end = Math.min(totalSamples, start + blockSize);
+
           let min = 1.0, max = -1.0;
-          for (let i = 0; i < blockSize; i++) {
-            const sL = channelDataL[start + i] || 0;
-            const sR = channelDataR ? channelDataR[start + i] : 0;
+          for (let i = start; i < end; i++) {
+            const sL = channelDataL[i] || 0;
+            const sR = channelDataR ? channelDataR[i] : 0;
             const s = channelDataR ? (sL + sR) / 2 : sL;
             if (s < min) min = s;
             if (s > max) max = s;
@@ -774,15 +880,21 @@ function initMediaflowUI() {
         // Redraw peaks base first to clear previous overlay
         drawPeaks(decodedBuffer);
         if (!dur || dur <= 0) return;
+
         const hasStart = Number.isFinite(start);
         const hasEnd = Number.isFinite(end);
-        const x1 = hasStart ? Math.max(0, Math.min(cw, (start / dur) * cw)) : NaN;
-        const x2 = hasEnd ? Math.max(0, Math.min(cw, (end / dur) * cw)) : NaN;
+
+        // Convert time positions to canvas positions considering zoom
+        const x1 = hasStart ? timeToCanvasX(start) : NaN;
+        const x2 = hasEnd ? timeToCanvasX(end) : NaN;
+
         const left = (hasStart && hasEnd) ? Math.min(x1, x2) : (hasStart ? x1 : x2);
         const right = (hasStart && hasEnd) ? Math.max(x1, x2) : (hasStart ? x1 : x2);
+
         ctx2.save();
         ctx2.scale(dpr, dpr);
         const danger = (getComputedStyle(document.documentElement).getPropertyValue('--role-danger') || '#ef4444').trim() || '#ef4444';
+
         // If both set, fill area and draw both borders
         if (hasStart && hasEnd) {
           ctx2.fillStyle = 'rgba(248, 113, 113, 0.35)';
@@ -803,6 +915,54 @@ function initMediaflowUI() {
       // expose selection overlay drawer
       waveCanvas.__drawSelection = drawOverlay;
 
+      // Mouse wheel zoom
+      function handleWheel(e) {
+        e.preventDefault();
+
+        // Only zoom if mouse is over the canvas
+        const rect = waveCanvas.getBoundingClientRect();
+        if (e.clientX < rect.left || e.clientX > rect.right ||
+            e.clientY < rect.top || e.clientY > rect.bottom) {
+          return;
+        }
+
+        const mouseX = e.clientX - rect.left;
+
+        // Determine zoom direction and factor
+        const deltaY = Math.abs(e.deltaY);
+        let zoomFactor;
+
+        if (e.deltaY > 0) {
+          // Zoom out - more delta = more zoom out
+          zoomFactor = Math.max(0.1, 0.9 - (deltaY / 1000));
+        } else {
+          // Zoom in - more delta = more zoom in
+          zoomFactor = Math.min(10, 1.1 + (deltaY / 500));
+        }
+
+        // Add temporary visual feedback
+        const isZoomingIn = zoomFactor > 1;
+        waveCanvas.style.cursor = isZoomingIn ? 'zoom-in' : 'zoom-out';
+        waveCanvas.classList.add('zooming');
+
+        // Highlight zoom level indicator
+        if (zoomLevelDisplay) {
+          zoomLevelDisplay.classList.add('zooming');
+        }
+
+        setTimeout(() => {
+          waveCanvas.style.cursor = '';
+          waveCanvas.classList.remove('zooming');
+          if (zoomLevelDisplay) {
+            zoomLevelDisplay.classList.remove('zooming');
+          }
+        }, 200);
+
+        zoomAt(mouseX, zoomFactor);
+      }
+
+      waveCanvas.addEventListener('wheel', handleWheel, { passive: false });
+
       const ro = new ResizeObserver(() => {
         draw();
         try {
@@ -813,8 +973,112 @@ function initMediaflowUI() {
         } catch {}
       });
       try { ro.observe(playerBox); } catch {}
-      if (video.readyState >= 1) draw();
-      video.addEventListener('loadedmetadata', draw, { once: true });
+
+      // Initialize zoom state when metadata loads
+      function initZoom() {
+        const duration = video.duration || 0;
+        zoomState.viewportStart = 0;
+        zoomState.viewportEnd = duration;
+        zoomState.level = 1.0;
+        draw();
+      }
+
+      if (video.readyState >= 1) initZoom();
+      video.addEventListener('loadedmetadata', initZoom, { once: true });
+
+      // Zoom controls
+      const zoomControls = document.getElementById('zoomControls');
+      const zoomLevelDisplay = document.getElementById('zoomLevel');
+      const zoomInBtn = document.getElementById('zoomInBtn');
+      const zoomOutBtn = document.getElementById('zoomOutBtn');
+      const zoomResetBtn = document.getElementById('zoomResetBtn');
+
+      // Show/hide zoom controls based on audio mode
+      if (zoomControls) {
+        zoomControls.style.display = waveCanvas ? '' : 'none';
+      }
+
+      // Update zoom level display
+      function updateZoomDisplay() {
+        if (zoomLevelDisplay) {
+          zoomLevelDisplay.textContent = zoomState.level.toFixed(1) + 'x';
+        }
+      }
+
+      // Initialize zoom display
+      updateZoomDisplay();
+
+      // Override zoom functions to update display
+      const originalResetZoom = resetZoom;
+      const originalZoomAt = zoomAt;
+
+      resetZoom = function() {
+        originalResetZoom();
+        updateZoomDisplay();
+      };
+
+      zoomAt = function(mouseX, zoomFactor) {
+        originalZoomAt(mouseX, zoomFactor);
+        updateZoomDisplay();
+      };
+
+      // Button event handlers
+      if (zoomInBtn) {
+        zoomInBtn.addEventListener('click', () => {
+          const rect = waveCanvas.getBoundingClientRect();
+          // Use center of current viewport as pivot point
+          const centerX = rect.width / 2;
+
+          // Add visual feedback
+          zoomInBtn.style.transform = 'scale(0.95)';
+          zoomInBtn.style.backgroundColor = 'var(--role-accent)';
+          waveCanvas.classList.add('zooming');
+          if (zoomLevelDisplay) zoomLevelDisplay.classList.add('zooming');
+
+          setTimeout(() => {
+            zoomInBtn.style.transform = '';
+            zoomInBtn.style.backgroundColor = '';
+            waveCanvas.classList.remove('zooming');
+            if (zoomLevelDisplay) zoomLevelDisplay.classList.remove('zooming');
+          }, 150);
+
+          zoomAt(centerX, 2.0); // Zoom in by 2x for more noticeable effect
+        });
+      }
+
+      if (zoomOutBtn) {
+        zoomOutBtn.addEventListener('click', () => {
+          const rect = waveCanvas.getBoundingClientRect();
+          // Use center of current viewport as pivot point
+          const centerX = rect.width / 2;
+
+          // Add visual feedback
+          zoomOutBtn.style.transform = 'scale(0.95)';
+          zoomOutBtn.style.backgroundColor = 'var(--role-accent)';
+          waveCanvas.classList.add('zooming');
+          if (zoomLevelDisplay) zoomLevelDisplay.classList.add('zooming');
+
+          setTimeout(() => {
+            zoomOutBtn.style.transform = '';
+            zoomOutBtn.style.backgroundColor = '';
+            waveCanvas.classList.remove('zooming');
+            if (zoomLevelDisplay) zoomLevelDisplay.classList.remove('zooming');
+          }, 150);
+
+          zoomAt(centerX, 0.5); // Zoom out by 2x for more noticeable effect
+        });
+      }
+
+      if (zoomResetBtn) {
+        zoomResetBtn.addEventListener('click', resetZoom);
+      }
+
+      // Expose zoom functions for external use
+      waveCanvas.__resetZoom = resetZoom;
+      waveCanvas.__zoomAt = zoomAt;
+      waveCanvas.__getZoomState = () => ({ ...zoomState });
+      waveCanvas.__canvasXToTime = canvasXToTime;
+      waveCanvas.__timeToCanvasX = timeToCanvasX;
     })();
 
     // Update play/pause icon
@@ -844,8 +1108,16 @@ function initMediaflowUI() {
     const showPlayhead = !!waveCanvas; // Only show playhead in audio mode
     function loopPlayhead() {
       if (!showPlayhead || !playhead || !video || !video.duration || !playerBox) { playheadRAF = 0; return; }
-      const rect = playerBox.getBoundingClientRect();
-      const x = (video.currentTime / video.duration) * rect.width;
+
+      // Use zoom-aware positioning if available
+      let x;
+      if (waveCanvas && waveCanvas.__timeToCanvasX) {
+        x = waveCanvas.__timeToCanvasX(video.currentTime);
+      } else {
+        const rect = playerBox.getBoundingClientRect();
+        x = (video.currentTime / video.duration) * rect.width;
+      }
+
       playhead.style.transform = 'translateX(' + x + 'px)';
       playheadRAF = requestAnimationFrame(loopPlayhead);
     }
@@ -863,9 +1135,17 @@ function initMediaflowUI() {
       const x = Math.min(Math.max(ev.clientX - rect.left, 0), rect.width);
       const ratio = x / rect.width;
       video.currentTime = ratio * video.duration;
+
+      // Update playhead position considering zoom
       if (showPlayhead && playhead && playerBox) {
-        const pRect = playerBox.getBoundingClientRect();
-        playhead.style.transform = 'translateX(' + (ratio * pRect.width) + 'px)';
+        let playheadX;
+        if (waveCanvas && waveCanvas.__timeToCanvasX) {
+          playheadX = waveCanvas.__timeToCanvasX(video.currentTime);
+        } else {
+          const pRect = playerBox.getBoundingClientRect();
+          playheadX = ratio * pRect.width;
+        }
+        playhead.style.transform = 'translateX(' + playheadX + 'px)';
       }
     }
     timeline.addEventListener('click', seekFromEvent);
@@ -1206,19 +1486,18 @@ function initMediaflowUI() {
       let selectionStart = 0;
       let selectionEnd = 0;
 
-      function getWaveformRect() {
-        return waveCanvas.getBoundingClientRect();
-      }
-
       function startSelection(e) {
         // Don't start selection if we're already dragging a handle
         if (isDragging) return;
 
         e.preventDefault();
-        const rect = getWaveformRect();
+        const rect = waveCanvas.getBoundingClientRect();
         const x = e.clientX - rect.left;
-        const ratio = x / rect.width;
-        const time = ratio * (video.duration || 0);
+
+        // Use zoom-aware time conversion
+        const time = waveCanvas.__canvasXToTime ?
+          waveCanvas.__canvasXToTime(x) :
+          (x / rect.width) * (video.duration || 0);
 
         isSelecting = true;
         selectionStart = time;
@@ -1235,10 +1514,13 @@ function initMediaflowUI() {
         if (!isSelecting || isDragging) return;
 
         e.preventDefault();
-        const rect = getWaveformRect();
+        const rect = waveCanvas.getBoundingClientRect();
         const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-        const ratio = x / rect.width;
-        const time = ratio * (video.duration || 0);
+
+        // Use zoom-aware time conversion
+        const time = waveCanvas.__canvasXToTime ?
+          waveCanvas.__canvasXToTime(x) :
+          (x / rect.width) * (video.duration || 0);
 
         selectionEnd = time;
 

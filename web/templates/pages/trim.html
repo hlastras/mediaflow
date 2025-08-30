@@ -35,6 +35,19 @@
           <div class="handle start" id="handleStart" style="display:none;"></div>
           <div class="handle end" id="handleEnd" style="display:none;"></div>
         </div>
+        <!-- Zoom controls for audio mode -->
+        <div class="zoom-controls" id="zoomControls" style="display:none;">
+          <button class="zoom-btn" id="zoomOutBtn" title="Zoom out" aria-label="Zoom out">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 13H5v-2h14v2z"/></svg>
+          </button>
+          <span class="zoom-level" id="zoomLevel">1.0x</span>
+          <button class="zoom-btn" id="zoomInBtn" title="Zoom in" aria-label="Zoom in">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+          </button>
+          <button class="zoom-btn" id="zoomResetBtn" title="Reset zoom" aria-label="Reset zoom">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-8 8.01 0 1.47.41 2.87 1.14 4.05L2.29 18.29 3.7 19.7l2.57-2.57C6.73 18.35 9.29 20 12 20c4.42 0 8-3.58 8-8 0-2.21-.89-4.2-2.35-5.65zM12 18c-2.76 0-5-2.24-5-5 0-1.11.37-2.14 1-2.97L14.97 17c-.83.63-1.86 1-2.97 1zM7 9.01c.83-.63 1.86-1 2.97-1 2.76 0 5 2.24 5 5 0 1.11-.37 2.14-1 2.97L7.03 9.01z"/></svg>
+          </button>
+        </div>
       </div>
     </div>
   </div>

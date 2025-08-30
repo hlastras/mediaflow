@@ -238,4 +238,77 @@ footer.app-footer { grid-area: footer; display:flex; align-items:center; gap:12p
   border-radius: 0 2px 2px 0;
 }
 
+/* Zoom controls */
+.zoom-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 12px;
+  padding: 4px 8px;
+  background: var(--role-surface-alt);
+  border-radius: 6px;
+  border: 1px solid var(--role-border);
+}
+
+.zoom-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--role-text);
+  cursor: pointer;
+  border-radius: 4px;
+  transition: all 0.15s ease;
+}
+
+.zoom-btn:hover {
+  background: var(--role-accent);
+  color: var(--role-bg);
+}
+
+.zoom-btn:active {
+  transform: scale(0.95);
+}
+
+.zoom-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.zoom-level {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--role-text-muted);
+  min-width: 32px;
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  transition: color 0.2s ease;
+}
+
+.zoom-level.zooming {
+  color: var(--role-accent);
+  font-weight: 600;
+}
+
+/* Enhanced canvas feedback during zoom */
+#waveCanvas {
+  transition: opacity 0.1s ease;
+}
+
+#waveCanvas.zooming {
+  opacity: 0.8;
+}
+
+/* Zoom cursor styles */
+#waveCanvas[style*="zoom-in"] {
+  cursor: zoom-in !important;
+}
+
+#waveCanvas[style*="zoom-out"] {
+  cursor: zoom-out !important;
+}
+
 
