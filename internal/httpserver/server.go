@@ -147,47 +147,53 @@ func mustBuildTemplates(base string) map[string]*template.Template {
 // --- Formats API ---
 
 type ytDlpResult struct {
-	Formats []ytDlpFormat `json:"formats"`
-	Entries []ytDlpResult `json:"entries"`
+	Formats  []ytDlpFormat `json:"formats"`
+	Entries  []ytDlpResult `json:"entries"`
+	Language string        `json:"language"`
 }
 
 type ytDlpFormat struct {
-	FormatID       string  `json:"format_id"`
-	Ext            string  `json:"ext"`
-	Width          int     `json:"width"`
-	Height         int     `json:"height"`
-	Resolution     string  `json:"resolution"`
-	FPS            float64 `json:"fps"`
-	AudioChannels  int     `json:"audio_channels"`
-	Filesize       int64   `json:"filesize"`
-	FilesizeApprox int64   `json:"filesize_approx"`
-	TBR            float64 `json:"tbr"`
-	Protocol       string  `json:"protocol"`
-	VCodec         string  `json:"vcodec"`
-	ACodec         string  `json:"acodec"`
-	VBR            float64 `json:"vbr"`
-	ABR            float64 `json:"abr"`
-	ASR            int     `json:"asr"`
-	FormatNote     string  `json:"format_note"`
-	Language       string  `json:"language"`
+	FormatID           string  `json:"format_id"`
+	Ext                string  `json:"ext"`
+	Width              int     `json:"width"`
+	Height             int     `json:"height"`
+	Resolution         string  `json:"resolution"`
+	FPS                float64 `json:"fps"`
+	AudioChannels      int     `json:"audio_channels"`
+	Filesize           int64   `json:"filesize"`
+	FilesizeApprox     int64   `json:"filesize_approx"`
+	TBR                float64 `json:"tbr"`
+	Protocol           string  `json:"protocol"`
+	VCodec             string  `json:"vcodec"`
+	ACodec             string  `json:"acodec"`
+	VBR                float64 `json:"vbr"`
+	ABR                float64 `json:"abr"`
+	ASR                int     `json:"asr"`
+	FormatNote         string  `json:"format_note"`
+	Language           string  `json:"language"`
+	LanguagePreference float64 `json:"language_preference"`
 }
 
 type formatVM struct {
-	ID         string
-	Ext        string
-	Resolution string
-	FPS        string
-	Channels   string
-	FileSize   string
-	TBR        string
-	Protocol   string
-	VCodec     string
-	VBR        string
-	ACodec     string
-	ABR        string
-	ASR        string
-	Info       string
-	Kind       string // audio | video | av | unknown
+	ID                 string
+	Ext                string
+	Resolution         string
+	FPS                string
+	Channels           string
+	FileSize           string
+	TBR                string
+	Protocol           string
+	VCodec             string
+	VBR                string
+	ACodec             string
+	ABR                string
+	ASR                string
+	Info               string
+	Kind               string // audio | video | av | unknown
+	Language           string
+	LanguagePreference float64
+	Original           bool
+	AutoDubbed         bool
 }
 
 type formatsViewData struct {
@@ -312,21 +318,25 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 	vms := make([]formatVM, 0, len(result.Formats))
 	for _, f := range result.Formats {
 		vm := formatVM{
-			ID:         f.FormatID,
-			Ext:        f.Ext,
-			Resolution: computeResolution(f),
-			FPS:        formatFPS(f.FPS),
-			Channels:   formatChannels(f.AudioChannels),
-			FileSize:   formatFileSize(f.Filesize, f.FilesizeApprox),
-			TBR:        formatRateK(f.TBR),
-			Protocol:   f.Protocol,
-			VCodec:     emptyIfNone(f.VCodec),
-			VBR:        formatRateK(f.VBR),
-			ACodec:     emptyIfNone(f.ACodec),
-			ABR:        formatRateK(f.ABR),
-			ASR:        formatASR(f.ASR),
-			Info:       buildInfo(f),
-			Kind:       inferKind(f),
+			ID:                 f.FormatID,
+			Ext:                f.Ext,
+			Resolution:         computeResolution(f),
+			FPS:                formatFPS(f.FPS),
+			Channels:           formatChannels(f.AudioChannels),
+			FileSize:           formatFileSize(f.Filesize, f.FilesizeApprox),
+			TBR:                formatRateK(f.TBR),
+			Protocol:           f.Protocol,
+			VCodec:             emptyIfNone(f.VCodec),
+			VBR:                formatRateK(f.VBR),
+			ACodec:             emptyIfNone(f.ACodec),
+			ABR:                formatRateK(f.ABR),
+			ASR:                formatASR(f.ASR),
+			Info:               buildInfo(f),
+			Kind:               inferKind(f),
+			Language:           f.Language,
+			LanguagePreference: f.LanguagePreference,
+			Original:           isOriginalAudioFormat(f, result.Language),
+			AutoDubbed:         isAutoDubbedAudioFormat(f),
 		}
 		vms = append(vms, vm)
 	}
@@ -436,6 +446,21 @@ func inferKind(f ytDlpFormat) string {
 	return "unknown"
 }
 
+func isOriginalAudioFormat(f ytDlpFormat, videoLanguage string) bool {
+	if inferKind(f) != "audio" || isAutoDubbedAudioFormat(f) {
+		return false
+	}
+	note := strings.ToLower(f.FormatNote)
+	if f.LanguagePreference > 0 || strings.Contains(note, "original") {
+		return true
+	}
+	return f.Language != "" && videoLanguage != "" && strings.EqualFold(f.Language, videoLanguage)
+}
+
+func isAutoDubbedAudioFormat(f ytDlpFormat) bool {
+	return inferKind(f) == "audio" && strings.Contains(strings.ToLower(f.FormatNote), "dubbed-auto")
+}
+
 func isAudioExt(ext string) bool {
 	e := strings.ToLower(strings.TrimSpace(ext))
 	switch e {
@@ -489,16 +514,87 @@ func computeBestIDs(items []formatVM) (bestAudioID, bestVideoID string) {
 }
 
 func bestAudio(items []formatVM) string {
-	bestIdx := -1
-	bestRate := -1
-	for i, it := range items {
+	var best *formatVM
+	for i := range items {
+		it := &items[i]
 		if it.Kind != "audio" {
 			continue
 		}
-		r := audioRate(it)
-		if r > bestRate {
-			bestRate = r
+		if best == nil || betterAudio(*it, *best) {
+			best = it
+		}
+	}
+	if best != nil {
+		return best.ID
+	}
+	return ""
+}
+
+func betterAudio(candidate, current formatVM) bool {
+	if candidate.Original != current.Original {
+		return candidate.Original
+	}
+	if candidate.AutoDubbed != current.AutoDubbed {
+		return !candidate.AutoDubbed
+	}
+	if candidate.LanguagePreference != current.LanguagePreference {
+		return candidate.LanguagePreference > current.LanguagePreference
+	}
+	if candidateCompatibility, currentCompatibility := audioMP4Compatibility(candidate), audioMP4Compatibility(current); candidateCompatibility != currentCompatibility {
+		return candidateCompatibility > currentCompatibility
+	}
+	if candidateRate, currentRate := audioRate(candidate), audioRate(current); candidateRate != currentRate {
+		return candidateRate > currentRate
+	}
+	return candidate.ID < current.ID
+}
+
+func audioMP4Compatibility(item formatVM) int {
+	ext := strings.ToLower(item.Ext)
+	codec := strings.ToLower(item.ACodec)
+	switch {
+	case strings.Contains(codec, "mp4a.40.2"):
+		return 4
+	case ext == "m4a" || ext == "aac" || strings.Contains(codec, "mp4a") || strings.Contains(codec, "aac"):
+		return 3
+	case ext == "mp4":
+		return 2
+	case strings.Contains(codec, "opus") || ext == "webm" || ext == "opus":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func bestVideo(items []formatVM, kind string) string {
+	bestIdx := -1
+	bestArea := -1
+	bestFps := -1
+	bestCompatibility := -1
+	bestProtocol := -1
+	bestTbr := -1
+	for i, it := range items {
+		if it.Kind != kind {
+			continue
+		}
+		w, h := parseResolution(it.Resolution)
+		area := w * h
+		fps := parseFPSInt(it.FPS)
+		compatibility := videoMP4Compatibility(it)
+		protocol := directProtocolPreference(it.Protocol)
+		tbr := parseRate(it.TBR)
+		if compatibility > bestCompatibility ||
+			(compatibility == bestCompatibility && area > bestArea) ||
+			(compatibility == bestCompatibility && area == bestArea && fps > bestFps) ||
+			(compatibility == bestCompatibility && area == bestArea && fps == bestFps && protocol > bestProtocol) ||
+			(compatibility == bestCompatibility && area == bestArea && fps == bestFps && protocol == bestProtocol && tbr > bestTbr) ||
+			(compatibility == bestCompatibility && area == bestArea && fps == bestFps && protocol == bestProtocol && tbr == bestTbr && (bestIdx == -1 || it.ID < items[bestIdx].ID)) {
 			bestIdx = i
+			bestArea = area
+			bestFps = fps
+			bestCompatibility = compatibility
+			bestProtocol = protocol
+			bestTbr = tbr
 		}
 	}
 	if bestIdx >= 0 {
@@ -507,33 +603,36 @@ func bestAudio(items []formatVM) string {
 	return ""
 }
 
-func bestVideo(items []formatVM, kind string) string {
-	bestIdx := -1
-	bestArea := -1
-	bestTbr := -1
-	bestFps := -1
-	for i, it := range items {
-		if it.Kind != kind {
-			continue
-		}
-		w, h := parseResolution(it.Resolution)
-		area := w * h
-		tbr := parseRate(it.TBR)
-		fps := parseFPSInt(it.FPS)
-		if area > bestArea ||
-			(area == bestArea && tbr > bestTbr) ||
-			(area == bestArea && tbr == bestTbr && fps > bestFps) ||
-			(area == bestArea && tbr == bestTbr && fps == bestFps && (bestIdx == -1 || it.ID < items[bestIdx].ID)) {
-			bestIdx = i
-			bestArea = area
-			bestTbr = tbr
-			bestFps = fps
-		}
+func videoMP4Compatibility(item formatVM) int {
+	ext := strings.ToLower(item.Ext)
+	codec := strings.ToLower(item.VCodec)
+	switch {
+	case ext == "mp4" && (strings.HasPrefix(codec, "avc") || strings.Contains(codec, "h264")):
+		return 4
+	case strings.HasPrefix(codec, "avc") || strings.Contains(codec, "h264"):
+		return 3
+	case ext == "mp4":
+		return 2
+	default:
+		return 1
 	}
-	if bestIdx >= 0 {
-		return items[bestIdx].ID
+}
+
+func directProtocolPreference(protocol string) int {
+	switch strings.ToLower(protocol) {
+	case "https":
+		return 3
+	case "http":
+		return 2
+	case "m3u8_native", "m3u8":
+		return 1
+	default:
+		return 0
 	}
-	return ""
+}
+
+func videoContainerArgs(container string) []string {
+	return []string{"--merge-output-format", container, "--remux-video", container}
 }
 
 // --- Download API ---
@@ -592,7 +691,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	fileName := fmt.Sprintf("mediaflow-%s.%s", ts, container)
 	outPath := filepath.Join(tmpDir, fileName)
 
-	// Long timeout; downloads/transcodes may take time
+	// Long timeout for large downloads and audio conversions.
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
 	var args []string
@@ -601,8 +700,9 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		outPath = strings.TrimSuffix(outPath, "."+container) + ".mp3"
 		args = []string{"-f", sel, "-x", "--audio-format", "mp3", "-o", outPath, url}
 	} else {
-		// Video containers
-		args = []string{"-f", sel, "--recode-video", container, "-o", outPath, url}
+		// Merge/remux only: preserve source codecs and avoid an expensive full transcode.
+		args = append([]string{"-f", sel}, videoContainerArgs(container)...)
+		args = append(args, "-o", outPath, url)
 	}
 	log.Printf("/api/download yt-dlp %v", args)
 	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
@@ -722,11 +822,11 @@ func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
 				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
 				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
 				"-f", selection,
-				"--recode-video", filepath.Ext(dest)[1:],
-				"-o", dest,
-				url,
 			}
+			args = append(args, videoContainerArgs(filepath.Ext(dest)[1:])...)
+			args = append(args, "-o", dest, url)
 		}
+		log.Printf("/api/download/start job=%s selection=%q yt-dlp %q", jobID, selection, args)
 		cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 		stdout, _ := cmd.StdoutPipe()
 		stderr, _ := cmd.StderrPipe()
@@ -887,7 +987,8 @@ func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 		outPath = strings.TrimSuffix(outPath, "."+container) + ".mp3"
 		args = []string{"-f", sel, "-x", "--audio-format", "mp3", "-o", outPath, url}
 	} else {
-		args = []string{"-f", sel, "--recode-video", container, "-o", outPath, url}
+		args = append([]string{"-f", sel}, videoContainerArgs(container)...)
+		args = append(args, "-o", outPath, url)
 	}
 	log.Printf("/api/stage yt-dlp %v", args)
 	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
@@ -1035,11 +1136,11 @@ func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
 				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
 				"-f", selection,
-				"--recode-video", filepath.Ext(dest)[1:],
-				"-o", dest,
-				url,
 			}
+			args = append(args, videoContainerArgs(filepath.Ext(dest)[1:])...)
+			args = append(args, "-o", dest, url)
 		}
+		log.Printf("/api/stage/start job=%s selection=%q yt-dlp %q", jobID, selection, args)
 		cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 		stdout, _ := cmd.StdoutPipe()
 		stderr, _ := cmd.StderrPipe()

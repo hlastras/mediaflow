@@ -237,6 +237,10 @@
         acodec: cells[9] || '',
         abr: cells[10] || '',
         info: cells[12] || '',
+        language: row.dataset.language || '',
+        languagePreference: Number(row.dataset.languagePreference) || 0,
+        original: row.dataset.original === 'true',
+        autoDubbed: row.dataset.autoDubbed === 'true',
       };
     });
   }
@@ -253,16 +257,236 @@
     return state.formats.find((format) => format.id === id) || null;
   }
 
-  function buildRemoteFields(kind = 'video') {
-    const audio = selectedFormat('audio');
+  function numericRate(value) {
+    return Number.parseFloat(String(value || '').replace(/[^\d.]/g, '')) || 0;
+  }
+
+  function videoResolutionKey(format) {
+    return String(format?.resolution || format?.id || '').replace(/\s*@.*$/, '').trim();
+  }
+
+  function videoResolutionHeight(format) {
+    const match = videoResolutionKey(format).match(/\d+\s*x\s*(\d+)/i);
+    return match ? Number.parseInt(match[1], 10) || 0 : 0;
+  }
+
+  function videoQualityFormats() {
+    const grouped = new Map();
+    state.formats.filter((format) => format.kind === 'video' || format.kind === 'av').forEach((format) => {
+      const key = videoResolutionKey(format);
+      const current = grouped.get(key);
+      if (!current || format.input?.checked || (!current.input?.checked && numericRate(format.tbr) > numericRate(current.tbr))) {
+        grouped.set(key, format);
+      }
+    });
+    return Array.from(grouped.values()).sort((left, right) => {
+      return videoResolutionHeight(right) - videoResolutionHeight(left) || numericRate(right.tbr) - numericRate(left.tbr);
+    });
+  }
+
+  function audioTrackKey(format) {
+    if (format.kind !== 'audio') return 'embedded';
+    return format.language || 'und';
+  }
+
+  function audioTracks() {
+    const dedicatedAudio = state.formats.filter((format) => format.kind === 'audio');
+    const candidates = dedicatedAudio.length
+      ? dedicatedAudio
+      : state.formats.filter((format) => format.kind === 'video' || format.kind === 'av');
+    const grouped = new Map();
+    candidates.forEach((format) => {
+      const key = audioTrackKey(format);
+      const track = grouped.get(key) || { key, formats: [] };
+      track.formats.push(format);
+      grouped.set(key, track);
+    });
+    return Array.from(grouped.values()).sort((left, right) => {
+      const leftOriginal = left.formats.some((format) => format.original);
+      const rightOriginal = right.formats.some((format) => format.original);
+      if (leftOriginal !== rightOriginal) return leftOriginal ? -1 : 1;
+      const leftSelected = left.formats.some((format) => format.input?.checked);
+      const rightSelected = right.formats.some((format) => format.input?.checked);
+      if (leftSelected !== rightSelected) return leftSelected ? -1 : 1;
+      return audioTrackLabel(left).localeCompare(audioTrackLabel(right), 'es');
+    });
+  }
+
+  function audioQualityKey(format) {
+    if (format.kind !== 'audio') return 'embedded';
+    const rate = format.abr || format.tbr;
+    if (rate) return rate;
+    const noteQuality = format.info.match(/\b(low|medium|high)\b/i)?.[1];
+    return noteQuality?.toLowerCase() || 'unknown';
+  }
+
+  function audioQualityRank(format) {
+    if (format.kind !== 'audio') return 0;
+    const rate = numericRate(format.abr || format.tbr);
+    if (rate) return rate;
+    const ranks = { high: 3, medium: 2, low: 1 };
+    return ranks[format.info.match(/\b(low|medium|high)\b/i)?.[1]?.toLowerCase()] || 0;
+  }
+
+  function audioQualityFormats(trackKey = '') {
+    const tracks = audioTracks();
+    const track = tracks.find((candidate) => candidate.key === trackKey) || tracks[0];
+    if (!track) return [];
+    const grouped = new Map();
+    track.formats.forEach((format) => {
+      const key = audioQualityKey(format);
+      const current = grouped.get(key);
+      if (!current || format.input?.checked || (!current.input?.checked && numericRate(format.tbr) > numericRate(current.tbr))) {
+        grouped.set(key, format);
+      }
+    });
+    return Array.from(grouped.values()).sort((left, right) => {
+      return audioQualityRank(right) - audioQualityRank(left);
+    });
+  }
+
+  function languageLabel(code) {
+    if (!code) return 'Idioma sin identificar';
+    const [language, region] = code.split('-');
+    try {
+      const name = new Intl.DisplayNames(['es'], { type: 'language' }).of(language) || language;
+      return region ? `${name} (${region.toUpperCase()})` : name;
+    } catch (_error) {
+      return code;
+    }
+  }
+
+  function audioTrackLabel(track) {
+    const first = track.formats[0];
+    if (!first || first.kind !== 'audio') return 'Audio incluido en el vídeo';
+    const parts = [languageLabel(first.language)];
+    if (track.formats.some((format) => format.original)) parts.push('original');
+    else if (track.formats.some((format) => format.autoDubbed)) parts.push('doblaje automático');
+    else parts.push('pista alternativa');
+    return parts.join(' · ');
+  }
+
+  function videoQualityLabel(format) {
+    const raw = String(format.resolution || '').trim();
+    const match = raw.match(/\d+\s*x\s*(\d+)(?:\s*@\s*([\d.]+))?/i);
+    const quality = match
+      ? `${match[1]}p${match[2] ? ` · ${match[2]} fps` : ''}`
+      : (raw || 'Calidad disponible');
+    return [quality, format.size].filter(Boolean).join(' · ');
+  }
+
+  function audioQualityLabel(format) {
+    if (format.kind !== 'audio') return 'Audio incluido en el vídeo';
+    const rate = format.abr || format.tbr;
+    const namedQuality = format.info.match(/\b(low|medium|high)\b/i)?.[1]?.toLowerCase();
+    const qualityNames = { low: 'Baja', medium: 'Media', high: 'Alta' };
+    const quality = rate
+      ? `${String(rate).replace(/k$/i, '')} kb/s`
+      : (qualityNames[namedQuality] || 'Calidad HLS');
+    const codec = format.acodec && format.acodec !== 'none' ? format.acodec.toUpperCase() : format.ext.toUpperCase();
+    return [quality, codec, format.size].filter(Boolean).join(' · ');
+  }
+
+  function setSelectedFormat(kind, id) {
+    state.formats.forEach((format) => {
+      const matchesKind = kind === 'video'
+        ? format.kind === 'video' || format.kind === 'av'
+        : format.kind === 'audio';
+      if (matchesKind && format.input) format.input.checked = format.id === id;
+    });
+  }
+
+  function syncEditButtonAvailability() {
+    const video = selectedFormat('video');
+    const selectedAudioID = $('#mediaAudioQualitySelect')?.value;
+    const audio = formatByID(selectedAudioID) || audioQualityFormats($('#mediaAudioTrackSelect')?.value)[0];
+    const videoButton = $('#editVideoBtn');
+    const audioButton = $('#editAudioBtn');
+    if (videoButton) videoButton.disabled = !video;
+    if (audioButton) audioButton.disabled = !audio;
+  }
+
+  function populateEditQualityOptions() {
+    const videoFormats = videoQualityFormats();
+    const tracks = audioTracks();
+    const videoSelect = $('#mediaVideoQualitySelect');
+    const audioTrackSelect = $('#mediaAudioTrackSelect');
+    const audioSelect = $('#mediaAudioQualitySelect');
+    const videoField = $('#videoQualityField');
+    const audioField = $('#audioQualityField');
+    const qualityOptions = $('#mediaQualityOptions');
+
+    videoField?.classList.toggle('is-hidden', !videoFormats.length);
+    audioField?.classList.toggle('is-hidden', !tracks.length);
+    qualityOptions?.classList.toggle('is-single', Boolean(videoFormats.length) !== Boolean(tracks.length));
+
+    if (videoSelect) {
+      videoSelect.replaceChildren();
+      const selected = selectedFormat('video');
+      videoFormats.forEach((format) => {
+        videoSelect.add(new Option(videoQualityLabel(format), format.id, false, format.id === selected?.id));
+      });
+      videoSelect.onchange = () => {
+        setSelectedFormat('video', videoSelect.value);
+        populateRemoteExport();
+        syncEditButtonAvailability();
+      };
+    }
+    if (audioTrackSelect && audioSelect) {
+      const selectedAudio = selectedFormat('audio');
+      const selectedTrackKey = selectedAudio ? audioTrackKey(selectedAudio) : tracks[0]?.key;
+      audioTrackSelect.replaceChildren();
+      tracks.forEach((track) => {
+        audioTrackSelect.add(new Option(audioTrackLabel(track), track.key, false, track.key === selectedTrackKey));
+      });
+
+      const populateAudioQualities = (trackKey, preferredID = '') => {
+        const audioFormats = audioQualityFormats(trackKey);
+        const selectedID = audioFormats.some((format) => format.id === preferredID)
+          ? preferredID
+          : audioFormats[0]?.id;
+        audioSelect.replaceChildren();
+        audioFormats.forEach((format) => {
+          audioSelect.add(new Option(audioQualityLabel(format), format.id, false, format.id === selectedID));
+        });
+        if (formatByID(selectedID)?.kind === 'audio') setSelectedFormat('audio', selectedID);
+        return audioFormats;
+      };
+
+      let audioFormats = populateAudioQualities(selectedTrackKey, selectedAudio?.id);
+      audioTrackSelect.onchange = () => {
+        audioFormats = populateAudioQualities(audioTrackSelect.value);
+        const audioHint = $('#audioQualityHint');
+        if (audioHint) audioHint.textContent = `${tracks.length} ${tracks.length === 1 ? 'pista' : 'pistas'} · ${audioFormats.length} ${audioFormats.length === 1 ? 'calidad' : 'calidades'}`;
+        populateRemoteExport();
+        syncEditButtonAvailability();
+      };
+      audioSelect.onchange = () => {
+        if (formatByID(audioSelect.value)?.kind === 'audio') setSelectedFormat('audio', audioSelect.value);
+        populateRemoteExport();
+        syncEditButtonAvailability();
+      };
+      const audioHint = $('#audioQualityHint');
+      if (audioHint) audioHint.textContent = `${tracks.length} ${tracks.length === 1 ? 'pista' : 'pistas'} · ${audioFormats.length} ${audioFormats.length === 1 ? 'calidad' : 'calidades'}`;
+    } else if (audioSelect) {
+      audioSelect.replaceChildren();
+    }
+
+    const videoHint = $('#videoQualityHint');
+    if (videoHint) videoHint.textContent = `${videoFormats.length} ${videoFormats.length === 1 ? 'resolución disponible' : 'resoluciones disponibles'}`;
+    syncEditButtonAvailability();
+  }
+
+  function buildRemoteFields(kind = 'video', preferredFormatID = '') {
+    const audio = preferredFormatID && kind === 'audio' ? formatByID(preferredFormatID) : selectedFormat('audio');
     if (kind === 'audio') {
-      if (!audio) throw new Error('No hay un formato de audio disponible.');
+      if (!audio || !['audio', 'video', 'av'].includes(audio.kind)) throw new Error('No hay un formato de audio disponible.');
       return { url: $('#urlInput')?.value.trim(), format_id: audio.id, container: 'mp3' };
     }
 
-    const selectedID = $('#resolutionSelect')?.value;
+    const selectedID = preferredFormatID || $('#resolutionSelect')?.value;
     const video = formatByID(selectedID) || selectedFormat('video');
-    if (!video) throw new Error('No hay un formato de vídeo disponible.');
+    if (!video || (video.kind !== 'video' && video.kind !== 'av')) throw new Error('No hay un formato de vídeo disponible.');
     if (video.kind === 'av' || !audio) {
       return { url: $('#urlInput')?.value.trim(), format_id: video.id, container: 'mp4' };
     }
@@ -289,11 +513,7 @@
     const resolution = $('#resolutionSelect');
     if (resolution) {
       resolution.replaceChildren();
-      const seenResolutions = new Set();
-      state.formats.filter((format) => format.kind === 'video' || format.kind === 'av').forEach((format) => {
-        const resolutionKey = (format.resolution || format.id).replace(/\s*@.*$/, '').trim();
-        if (seenResolutions.has(resolutionKey)) return;
-        seenResolutions.add(resolutionKey);
+      videoQualityFormats().forEach((format) => {
         const label = [format.resolution || format.id, format.size].filter(Boolean).join(' · ');
         resolution.add(new Option(label, format.id, false, format.id === video?.id));
       });
@@ -439,6 +659,7 @@
     $('#sourceScreen')?.classList.add('is-hidden');
     $('#mediaResult')?.classList.remove('is-hidden');
     $('#newJobBtn')?.classList.remove('is-hidden');
+    populateEditQualityOptions();
     populateRemoteExport();
   }
 
@@ -490,13 +711,17 @@
     request.send(data);
   }
 
-  async function stageForEditing() {
-    const button = $('#editMediaBtn');
+  async function stageForEditing(kind) {
+    const buttons = [$('#editVideoBtn'), $('#editAudioBtn')].filter(Boolean);
     const proxy = $('#proxyState');
     try {
-      button.disabled = true;
+      buttons.forEach((button) => { button.disabled = true; });
       proxy?.classList.add('is-running');
-      const fields = buildRemoteFields(selectedFormat('video') ? 'video' : 'audio');
+      proxy?.classList.remove('is-error');
+      const preferredFormatID = kind === 'audio'
+        ? $('#mediaAudioQualitySelect')?.value
+        : $('#mediaVideoQualitySelect')?.value;
+      const fields = buildRemoteFields(kind, preferredFormatID);
       const body = new URLSearchParams(fields);
       const response = await fetch('/api/stage/start', {
         method: 'POST',
@@ -510,13 +735,13 @@
         const percent = Math.round(clamp(Number(job.percent) || 0, 0, 100));
         const strong = $('strong', proxy);
         const small = $('small', proxy);
-        if (strong) strong.textContent = `Preparando la previsualización… ${percent} %`;
-        if (small) small.textContent = job.message || 'Descargando y preparando el medio para editar.';
+        if (strong) strong.textContent = `Preparando editor de ${kind === 'audio' ? 'audio' : 'vídeo'}… ${percent} %`;
+        if (small) small.textContent = job.message || `Descargando la calidad de ${kind === 'audio' ? 'audio' : 'vídeo'} seleccionada.`;
       });
       if (!result.fileName) throw new Error('El archivo preparado no está disponible.');
       location.assign(`/trim?media=${encodeURIComponent(result.fileName)}`);
     } catch (error) {
-      button.disabled = false;
+      syncEditButtonAvailability();
       proxy?.classList.remove('is-running');
       proxy?.classList.add('is-error');
       const strong = $('strong', proxy);
@@ -583,7 +808,8 @@
     });
 
     $('#downloadMediaBtn')?.addEventListener('click', () => openExport('remote'));
-    $('#editMediaBtn')?.addEventListener('click', stageForEditing);
+    $('#editVideoBtn')?.addEventListener('click', () => stageForEditing('video'));
+    $('#editAudioBtn')?.addEventListener('click', () => stageForEditing('audio'));
   }
 
   function isFormatsRequest(event) {
