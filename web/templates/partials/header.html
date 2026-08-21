@@ -1,42 +1,21 @@
 {{ define "header" }}
-<header class="app-header">
-  <div class="brand">
-    <button class="icon-btn burger" id="burgerBtn" aria-label="Abrir menú">☰</button>
-    <div class="logo"></div>
-    <div>
-      <div class="title" id="screenTitle">MediaFlow</div>
-    </div>
-  </div>
-  <div class="header-actions">
-    <button class="icon-btn" id="themeToggleBtn" aria-label="Cambiar tema">
-      <svg id="themeIcon" viewBox="0 0 24 24" fill="currentColor" width="18" height="18" aria-hidden="true"></svg>
+<header class="mf-header">
+  <a class="mf-brand" id="brandHomeLink" href="/" aria-label="MediaFlow, volver al inicio">
+    <svg class="mf-mark" viewBox="0 0 36 28" aria-hidden="true">
+      <path d="M9 3H4v22h5" />
+      <path d="M27 3h5v22h-5" />
+      <path d="M13 11v6M17 7v14M21 10v8M25 13v2" />
+    </svg>
+    <span class="mf-wordmark">Media<span>[Flo]</span>w</span>
+  </a>
+  <div class="mf-header-actions">
+    <a class="btn secondary new-job-btn{{ if not .MediaURL }} is-hidden{{ end }}" id="newJobBtn" href="/">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      Nuevo
+    </a>
+    <button class="icon-btn" id="themeToggleBtn" type="button" aria-label="Cambiar tema" title="Cambiar tema">
+      <svg id="themeIcon" viewBox="0 0 24 24" aria-hidden="true"></svg>
     </button>
   </div>
 </header>
-{{ end }}
-
-{{ define "formats_tbody" }}
-{{/* Renders rows for formats; expects .Formats */}}
-{{ $formats := .Formats }}
-{{ if $formats }}
-  {{ range $i, $f := $formats }}
-    <tr data-kind="{{$f.Kind}}" data-id="{{$f.ID}}">
-      <td class="td-radio"><input type="radio" name="select-{{$f.Kind}}" value="{{$f.ID}}" data-id="{{$f.ID}}"{{ if and (eq $f.Kind "audio") (eq $f.ID $.BestAudioID) }} checked{{ end }}{{ if and (ne $f.Kind "audio") (eq $f.ID $.BestVideoID) }} checked{{ end }} /></td>
-      <td class="col-id">{{ $f.ID }}</td>
-      <td>{{ $f.Ext }}</td>
-      <td>{{ $f.Resolution }}{{ if $f.FPS }} @ {{ $f.FPS }}{{ end }}{{ if $f.Channels }} ch {{ $f.Channels }}{{ end }}</td>
-      <td>{{ $f.FileSize }}</td>
-      <td>{{ $f.TBR }}</td>
-      <td>{{ $f.Protocol }}</td>
-      <td>{{ $f.VCodec }}</td>
-      <td>{{ $f.VBR }}</td>
-      <td>{{ $f.ACodec }}</td>
-      <td>{{ $f.ABR }}</td>
-      <td>{{ $f.ASR }}</td>
-      <td>{{ $f.Info }}</td>
-    </tr>
-  {{ end }}
-{{ else }}
-  <tr><td colspan="13" class="help">Sin resultados todavía. Pega una URL y pulsa Procesar.</td></tr>
-{{ end }}
 {{ end }}

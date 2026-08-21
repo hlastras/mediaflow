@@ -1,91 +1,141 @@
-{{ define "trim" }}
-{{ template "base" . }}
-{{ end }}
+{{ define "trim" }}{{ template "base" . }}{{ end }}
 
 {{ define "content" }}
-<section class="card" id="screen2">
-  <div class="section">
-    <div class="player-shell">
-      <div class="player-box" id="playerBox">
+<section class="workspace" id="trimWorkspace" data-audio="{{ .IsAudio }}" data-media-url="{{ .MediaURL }}">
+  <div class="workspace-context">
+    <div class="workspace-title-wrap">
+      <h1 id="workspaceTitle">{{ if .MediaURL }}Medio preparado{{ else }}No hay medio preparado{{ end }}</h1>
+      <span class="mono" id="workspaceDuration">--:--</span>
+    </div>
+    <button class="btn secondary subtitle-toggle" id="subtitleToggle" type="button" aria-expanded="false" aria-controls="subtitlePanel">
+      <span class="cc-icon">CC</span> Subtítulos <span class="todo-dot" aria-label="Pendiente"></span>
+    </button>
+  </div>
+
+  <div class="workspace-layout">
+    <div class="workspace-main">
+      <div class="media-well{{ if .IsAudio }} audio-well{{ end }}" id="playerBox">
         {{ if .MediaURL }}
           {{ if .IsAudio }}
-            <canvas id="waveCanvas" style="position:absolute; inset:0; width:100%; height:100%;"></canvas>
-            <audio id="trimPlayer" preload="metadata" src="{{ .MediaURL }}" style="position:absolute; left:-9999px; top:-9999px; width:1px; height:1px;"></audio>
-            <div id="playhead" class="playhead" style="display:none;"></div>
-            <!-- Draggable handles for waveform overlay -->
-            <div class="waveform-handle start" id="waveformHandleStart" style="display:none;"></div>
-            <div class="waveform-handle end" id="waveformHandleEnd" style="display:none;"></div>
+            <canvas id="waveCanvas"></canvas>
+            <audio id="trimPlayer" preload="metadata" src="{{ .MediaURL }}"></audio>
+            <div id="playhead" class="playhead"></div>
+            <div class="waveform-handle start" id="waveformHandleStart"><span></span></div>
+            <div class="waveform-handle end" id="waveformHandleEnd"><span></span></div>
+            <div class="zoom-controls" id="zoomControls">
+              <button class="zoom-btn" id="zoomOutBtn" type="button" title="Alejar" aria-label="Alejar">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4M8 11h6" /></svg>
+              </button>
+              <span class="zoom-level mono" id="zoomLevel">1.0×</span>
+              <button class="zoom-btn" id="zoomInBtn" type="button" title="Acercar" aria-label="Acercar">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4M11 8v6M8 11h6" /></svg>
+              </button>
+              <button class="zoom-btn" id="zoomResetBtn" type="button" title="Restablecer zoom" aria-label="Restablecer zoom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg>
+              </button>
+            </div>
+            <div class="wave-range-labels mono"><span id="waveRangeStart">00:00:00</span><span id="waveRangeEnd">00:00:00</span></div>
           {{ else }}
-            <video id="trimPlayer" preload="metadata">
-              <source src="{{ .MediaURL }}" type="video/mp4" />
-            </video>
-            <div id="playhead" class="playhead" style="display:none;"></div>
+            <video id="trimPlayer" preload="metadata" src="{{ .MediaURL }}" playsinline></video>
           {{ end }}
         {{ else }}
-        <div class="big-play">Carga un medio desde la pantalla anterior</div>
+          <div class="empty-media">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z" /><rect x="2" y="6" width="14" height="12" rx="2" /></svg>
+            <p>Carga un medio desde la pantalla de inicio.</p>
+          </div>
         {{ end }}
       </div>
-      <div class="timeline-row">
-        <button class="pp-btn" id="ppBtn" aria-label="Play">
-          <svg id="ppIcon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+
+      <div class="transport-row{{ if not .MediaURL }} is-disabled{{ end }}">
+        <button class="transport-play" id="ppBtn" type="button" aria-label="Reproducir">
+          <svg id="ppIcon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
         </button>
-        <div class="timeline" id="timeline">
+        <div class="timeline" id="timeline" role="slider" aria-label="Posición y rango de corte" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+          <div class="tl-selection" id="segment"></div>
           <div class="tl-progress" id="tlProgress"></div>
-          <div class="tl-segment" id="segment" style="display:none;"></div>
-          <div class="handle start" id="handleStart" style="display:none;"></div>
-          <div class="handle end" id="handleEnd" style="display:none;"></div>
+          <div class="timeline-handle start" id="handleStart"><span></span></div>
+          <div class="timeline-handle end" id="handleEnd"><span></span></div>
+          <div class="timeline-playhead" id="timelinePlayhead"></div>
         </div>
-        <!-- Zoom controls for audio mode -->
-        <div class="zoom-controls" id="zoomControls" style="display:none;">
-          <button class="zoom-btn" id="zoomOutBtn" title="Zoom out" aria-label="Zoom out">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 13H5v-2h14v2z"/></svg>
-          </button>
-          <span class="zoom-level" id="zoomLevel">1.0x</span>
-          <button class="zoom-btn" id="zoomInBtn" title="Zoom in" aria-label="Zoom in">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-          </button>
-          <button class="zoom-btn" id="zoomResetBtn" title="Reset zoom" aria-label="Reset zoom">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-8 8.01 0 1.47.41 2.87 1.14 4.05L2.29 18.29 3.7 19.7l2.57-2.57C6.73 18.35 9.29 20 12 20c4.42 0 8-3.58 8-8 0-2.21-.89-4.2-2.35-5.65zM12 18c-2.76 0-5-2.24-5-5 0-1.11.37-2.14 1-2.97L14.97 17c-.83.63-1.86 1-2.97 1zM7 9.01c.83-.63 1.86-1 2.97-1 2.76 0 5 2.24 5 5 0 1.11-.37 2.14-1 2.97L7.03 9.01z"/></svg>
-          </button>
+        <span class="transport-time mono"><span id="currentTime">00:00</span><span aria-hidden="true">/</span><span id="totalTime">00:00</span></span>
+      </div>
+
+      <div class="cut-controls{{ if not .MediaURL }} is-disabled{{ end }}">
+        <div class="cut-group start-group">
+          <label for="startTime">Inicio del corte</label>
+          <div class="timecode-row">
+            <button class="btn secondary mark-btn" id="markStartBtn" type="button" title="Establecer el inicio en la posición actual">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16M10 12h8M14 8l-4 4 4 4" /></svg>
+              Corte inicial
+            </button>
+            <input class="timecode-input mono" id="startTime" value="00:00:00.000" inputmode="decimal" spellcheck="false" />
+            <button class="btn ghost quick-edge" id="startAtZeroBtn" type="button" title="Fijar en el inicio del medio">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14M19 6l-8 6 8 6V6z" /></svg> Inicio
+            </button>
+          </div>
+        </div>
+
+        <div class="cut-group check-group">
+          <span class="cut-label">Comprobar</span>
+          <div class="check-buttons">
+            <button class="check-btn main-check" id="playSegmentBtn" type="button" title="Reproducir el corte completo">
+              <span class="check-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg></span>
+              <span>Reproducir corte</span>
+            </button>
+            <button class="check-btn" id="playStartBtn" type="button" title="Reproducir los tres primeros segundos">
+              <span class="check-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M18 6l-8 6 8 6V6z" /></svg></span>
+              <span>3 s iniciales</span>
+            </button>
+            <button class="check-btn" id="playEndBtn" type="button" title="Reproducir los tres últimos segundos">
+              <span class="check-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M6 6l8 6-8 6V6z" /></svg></span>
+              <span>3 s finales</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="cut-group end-group">
+          <label for="endTime">Fin del corte</label>
+          <div class="timecode-row">
+            <button class="btn ghost quick-edge" id="endAtEndBtn" type="button" title="Fijar en el final del medio">
+              Fin <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14M5 6l8 6-8 6V6z" /></svg>
+            </button>
+            <input class="timecode-input mono" id="endTime" value="00:00:00.000" inputmode="decimal" spellcheck="false" />
+            <button class="btn secondary mark-btn" id="markEndBtn" type="button" title="Establecer el final en la posición actual">
+              Corte final
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 4v16M14 12H6M10 8l4 4-4 4" /></svg>
+            </button>
+          </div>
         </div>
       </div>
     </div>
+
+    <aside class="subtitle-panel" id="subtitlePanel" aria-hidden="true" inert>
+      <div class="panel-heading">
+        <h2>Subtítulos</h2>
+        <button class="icon-btn" id="closeSubtitlePanel" type="button" aria-label="Cerrar panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
+      </div>
+      <div class="todo-callout">
+        <span class="todo-chip">Pendiente de backend</span>
+        <p>No existe un endpoint para transcribir, traducir o devolver WebVTT. Los controles reflejan el diseño, pero están desactivados hasta disponer de esos datos.</p>
+      </div>
+      <fieldset disabled>
+        <legend>Idioma de los subtítulos</legend>
+        <label class="radio-line"><input type="radio" checked /> <span>Idioma original</span></label>
+        <label class="radio-line"><input type="radio" /> <span>Traducir a</span></label>
+        <select aria-label="Idioma de traducción"><option>Español</option><option>English</option><option>Français</option><option>Deutsch</option><option>Português</option><option>Italiano</option></select>
+        <p class="panel-help">Se generarían con IA sobre el fragmento seleccionado.</p>
+        <button class="btn primary full-width" type="button" disabled>Generar subtítulos</button>
+      </fieldset>
+    </aside>
   </div>
 
-  <div class="section controls">
-    <div class="control-block">
-      <div class="control-flex">
-        <button class="btn" id="markStartBtn">Corte Inicial</button>
-        <input class="input time-input" id="startTime" value="-" />
-        <button class="btn ghost" id="startAtZeroBtn" title="Desde el inicio">⟵ Inicio</button>
-      </div>
-    </div>
-    <div class="control-block">
-      <div class="control-flex">
-        <button class="btn" id="markEndBtn">Corte Final</button>
-        <input class="input time-input" id="endTime" value="-" />
-        <button class="btn ghost" id="endAtEndBtn" title="Hasta el final">Fin ⟶</button>
-      </div>
-    </div>
-    <div class="control-block">
-      <div class="control-flex">
-        <button class="btn" id="playStartBtn" title="Reproducir inicio (3s)">Inicio (3s)</button>
-        <button class="btn" id="playSegmentBtn" title="Reproducir todo el corte">Reproducir</button>
-        <button class="btn" id="playEndBtn" title="Reproducir final (3s)">Final (3s)</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="section" style="display:flex; justify-content:space-between; align-items:center;">
-    <a class="btn ghost" hx-get="/" hx-target="main" hx-push-url="true">← Volver</a>
-    <div class="action-group">
-      <button class="action-btn" id="finishFromTrimBtn">
-        <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 20h14v-2H5v2zm7-18l-5 5h3v6h4V7h3l-5-5z"/></svg>
-        <span>Descargar</span>
-      </button>
-      <button class="action-btn is-hidden" id="goSubsFromTrimBtn">Ir a Subtitular (soon)</button>
-    </div>
-  </div>
+  <footer class="workspace-footer">
+    <div class="cut-summary mono" id="cutSummary">Corte: medio completo</div>
+    <div class="footer-todo"><span class="todo-chip">Sin subtítulos</span></div>
+    <button class="btn primary large" id="finishFromTrimBtn" type="button"{{ if not .MediaURL }} disabled{{ end }}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
+      Exportar
+    </button>
+  </footer>
 </section>
 {{ end }}
-

@@ -1,114 +1,103 @@
-{{ define "home" }}
-{{ template "base" . }}
-{{ end }}
+{{ define "home" }}{{ template "base" . }}{{ end }}
 
 {{ define "content" }}
-<section class="card" id="screen1" hx-boost="true">
-  <div class="section">
-    <div class="mode-toggle" role="tablist" aria-label="Modo de entrada">
-      <button class="mode-btn active" id="modeUrlBtn" role="tab" aria-selected="true">Descargar desde URL</button>
-      <button class="mode-btn" id="modeUploadBtn" role="tab" aria-selected="false">Subir Archivo Local</button>
+<section class="home-flow" id="homeFlow">
+  <div class="source-screen" id="sourceScreen">
+    <div class="brand-wave" data-brand-wave aria-hidden="true"></div>
+    <div class="hero-copy">
+      <h1>Descarga, <span>[recorta]</span> y subtitula<br />cualquier vídeo o audio</h1>
+      <p>Una herramienta sencilla para preparar el fragmento que necesitas.</p>
     </div>
 
-    <div id="modeUrl" class="mode">
-      <form class="row inline" hx-post="/api/formats" hx-target="#formatsBody" hx-swap="innerHTML" hx-indicator="#processState" hx-push-url="false" hx-trigger="paste from:#urlInput delay:100ms">
-        <input id="urlInput" name="url" class="input" placeholder="Pega enlace de YouTube, Twitter, Instagram, Vimeo…" />
-        <button type="submit" class="btn primary is-hidden" id="processBtn">Procesar</button>
-      </form>
-
-      <div id="processState" style="display:none; margin-top:12px;" class="help"><span class="spinner"></span> Analizando formatos…</div>
-      <div id="processError" style="display:none; margin-top:12px;" class="alert">URL no válida. Revisa e inténtalo de nuevo.</div>
-
-      <div id="resultsArea" style="display:none; margin-top:14px;">
-        <div class="segmented" role="tablist" aria-label="Filtrar resultados">
-          <button class="active" id="filterAll">Video+Audio</button>
-          <button id="filterAudio">Audio</button>
-          <button class="is-hidden" id="toggleFormatIds" title="Mostrar/Ocultar ID">IDs</button>
-        </div>
-        <div style="margin:8px 0; display:flex; justify-content:flex-end;">
-          <button class="btn" id="toggleListBtn">Mostrar todos</button>
-        </div>
-        <div id="formatsSummary" class="table-wrap" role="region" aria-label="Selección actual" style="display:none;">
-          <table id="summaryTable">
-            <thead>
-              <tr>
-                <th>Tipo</th>
-                <th>Selección</th>
-              </tr>
-            </thead>
-            <tbody id="summaryBody">
-              <tr class="summary-row" data-kind="audio">
-                <td>Audio</td>
-                <td class="summary-cell" data-kind="audio">No seleccionado</td>
-              </tr>
-              <tr class="summary-row" data-kind="video">
-                <td>Video</td>
-                <td class="summary-cell" data-kind="video">No seleccionado</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div id="formatsTableWrap" class="table-wrap" role="region" aria-label="Formatos disponibles">
-          <table id="formatsTable">
-            <thead>
-              <tr>
-                <th class="td-radio">Elegir</th>
-                <th class="col-id">ID</th>
-                <th>Tipo</th>
-                <th>Resolución</th>
-                <th>Filesize</th>
-                <th>TBR</th>
-                <th>Proto</th>
-                <th>VCodec</th>
-                <th>VBR</th>
-                <th>ACodec</th>
-                <th>ABR</th>
-                <th>ASR</th>
-                <th>Info</th>
-              </tr>
-            </thead>
-            <tbody id="formatsBody"><tr><td colspan="13" class="help">Sin resultados todavía. Pega una URL.</td></tr></tbody>
-          </table>
-        </div>
+    <form class="url-form" id="urlForm"
+      hx-post="/api/formats"
+      hx-target="#formatsBody"
+      hx-swap="innerHTML"
+      hx-trigger="paste from:#urlInput delay:250ms, submit"
+      hx-push-url="false">
+      <label class="sr-only" for="urlInput">Enlace del vídeo o audio</label>
+      <div class="url-input-shell" id="urlInputShell">
+        <svg class="url-leading-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
+        <span class="spinner url-spinner" aria-hidden="true"></span>
+        <input id="urlInput" name="url" type="url" inputmode="url" autocomplete="url" placeholder="Pega aquí un enlace de YouTube, Twitter…" required autofocus />
+        <button class="clear-input is-hidden" id="clearUrlBtn" type="button" aria-label="Borrar enlace">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
       </div>
-    </div>
+      <p class="field-status" id="urlStatus" aria-live="polite"></p>
+    </form>
 
-    <div id="modeUpload" class="mode" style="display:none;">
-      <div id="dropZone" class="card" style="border-style:dashed; border-width:2px; padding: 24px; text-align:center; background: var(--role-surface-alt);">
-        <div style="font-size:15px; color: var(--role-text-muted);">Arrastra y suelta un archivo aquí</div>
-        <div style="margin:8px 0; color:#7aa2ff;">o</div>
-        <label class="btn" for="fileInput">Seleccionar Archivo</label>
-        <input id="fileInput" type="file" accept="video/*,audio/*" style="display:none;" />
-      </div>
-      <div id="uploadInfo" style="display:none; margin-top:10px;">
-        <div class="help">Archivo cargado: <span id="fileName"></span></div>
-        <div class="player-box" style="height:160px; margin-top:10px;">
-          <div class="big-play">Vista previa</div>
-        </div>
-      </div>
-    </div>
+    <div class="or-divider"><span>o</span></div>
+
+    <label class="dropzone" id="dropZone" for="fileInput">
+      <input id="fileInput" type="file" accept=".mp4,.webm,.mp3,.wav,.m4a,video/mp4,video/webm,audio/mpeg,audio/wav,audio/mp4" />
+      <span class="dropzone-icon">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 16l-4-4-4 4M12 12v9" /><path d="M20.4 17.5A5 5 0 0 0 18 8.2 7 7 0 0 0 4.3 10.5 4.5 4.5 0 0 0 5.5 19H7" /></svg>
+      </span>
+      <strong>Arrastra un archivo de vídeo o audio</strong>
+      <span>o haz clic para buscarlo</span>
+      <small>MP4 · WebM · MP3 · WAV · M4A</small>
+      <span class="dropzone-progress is-hidden" id="uploadProgressLabel"></span>
+    </label>
+    <p class="dropzone-error" id="dropZoneError" role="alert"></p>
   </div>
 
-  <div class="section">
-    <div class="action-group" id="screen1Nav">
-      <button class="action-btn" id="finishBtn" disabled>
-        <span class="ban">🚫</span>
-        <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 20h14v-2H5v2zm7-18l-5 5h3v6h4V7h3l-5-5z"/></svg>
-        <span>Descargar</span>
-      </button>
-      <button class="action-btn" id="goTrimBtn" disabled>
-        <span class="ban">🚫</span>
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="6" cy="6" r="2"/>
-          <circle cx="6" cy="18" r="2"/>
-          <path d="M20 4L8.5 11"/>
-          <path d="M20 20L8.5 13"/>
-        </svg>
-        <span>Cortar</span>
-      </button>
-      <button class="action-btn is-hidden" id="goSubsBtn">Ir a Subtitular (soon)</button>
-    </div>
+  <section class="media-result is-hidden" id="mediaResult" aria-labelledby="mediaCardTitle">
+    <article class="media-card">
+      <div class="media-thumbnail pending-thumbnail" id="mediaThumbnail">
+        <div class="thumbnail-wave" data-brand-wave aria-hidden="true"></div>
+        <span class="pending-badge">Metadatos pendientes</span>
+        <span class="duration-chip" id="mediaDuration">--:--</span>
+      </div>
+      <div class="media-card-body">
+        <h1 id="mediaCardTitle">Título pendiente del backend</h1>
+        <div class="media-meta">
+          <span class="source-badge" id="sourceBadge">Origen</span>
+          <span class="mono" id="mediaMeta">duración pendiente · vídeo</span>
+        </div>
+        <div class="backend-note compact-note">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4M12 17h.01" /><circle cx="12" cy="12" r="9" /></svg>
+          <span>El endpoint actual no devuelve título, miniatura ni duración. La tarjeta queda preparada para esos datos.</span>
+        </div>
+        <div class="proxy-state" id="proxyState">
+          <span class="status-dot"></span>
+          <div><strong>Previsualización bajo demanda</strong><small>El proxy ligero en segundo plano requiere soporte adicional del backend.</small></div>
+        </div>
+        <div class="media-card-actions">
+          <button class="btn secondary" id="editMediaBtn" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2" /><circle cx="6" cy="18" r="2" /><path d="M20 4 8.5 11M20 20 8.5 13" /></svg>
+            Editar
+          </button>
+          <button class="btn primary" id="downloadMediaBtn" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
+            Descargar
+          </button>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <div class="format-data" aria-hidden="true">
+    <table><tbody id="formatsBody"></tbody></table>
+  </div>
+
+  <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 16l-4-4-4 4M12 12v9" /><path d="M20.4 17.5A5 5 0 0 0 18 8.2 7 7 0 0 0 4.3 10.5 4.5 4.5 0 0 0 5.5 19H7" /></svg>
+    <strong>Suelta el archivo aquí</strong>
   </div>
 </section>
 {{ end }}
 
+{{ define "formats_tbody" }}
+{{ if .Formats }}
+  {{ range .Formats }}
+  <tr data-kind="{{ .Kind }}" data-id="{{ .ID }}">
+    <td><input type="radio" name="select-{{ .Kind }}" value="{{ .ID }}"{{ if and (eq .Kind "audio") (eq .ID $.BestAudioID) }} checked{{ end }}{{ if and (ne .Kind "audio") (eq .ID $.BestVideoID) }} checked{{ end }} /></td>
+    <td>{{ .ID }}</td><td>{{ .Ext }}</td><td>{{ .Resolution }}{{ if .FPS }} @ {{ .FPS }}{{ end }}</td><td>{{ .FileSize }}</td>
+    <td>{{ .TBR }}</td><td>{{ .Protocol }}</td><td>{{ .VCodec }}</td><td>{{ .VBR }}</td><td>{{ .ACodec }}</td><td>{{ .ABR }}</td><td>{{ .ASR }}</td><td>{{ .Info }}</td>
+  </tr>
+  {{ end }}
+{{ else }}
+  <tr><td>No hay formatos disponibles.</td></tr>
+{{ end }}
+{{ end }}

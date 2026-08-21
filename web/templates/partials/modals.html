@@ -1,0 +1,85 @@
+{{ define "app_modals" }}
+<div class="modal-backdrop is-hidden" id="modalBackdrop" aria-hidden="true">
+  <section class="modal export-modal" id="exportModal" role="dialog" aria-modal="true" aria-labelledby="exportTitle">
+    <div class="modal-heading">
+      <h2 id="exportTitle">Descargar</h2>
+      <button class="icon-btn modal-close" type="button" data-close-modal aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
+    </div>
+    <div id="exportOptionsView">
+      <div class="export-cards" id="remoteExportCards">
+        <label class="export-card is-selected" data-export-kind="video">
+          <input type="radio" name="exportKind" value="video" checked />
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z" /><rect x="2" y="6" width="14" height="12" rx="2" /></svg>
+          <span><strong>Vídeo</strong><small id="videoQualityText">Mejor calidad disponible · MP4</small><em class="mono" id="videoSizeText">Tamaño total pendiente</em></span>
+          <span class="radio-check"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg></span>
+        </label>
+        <label class="export-card" data-export-kind="audio">
+          <input type="radio" name="exportKind" value="audio" />
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
+          <span><strong>Solo audio</strong><small>Mejor calidad disponible · MP3</small><em class="mono" id="audioSizeText">Tamaño estimado pendiente</em></span>
+          <span class="radio-check"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg></span>
+        </label>
+      </div>
+
+      <div class="local-export-card is-hidden" id="localExportCard">
+        <div class="export-card is-selected">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z" /><rect x="2" y="6" width="14" height="12" rx="2" /></svg>
+          <span><strong>Conservar formato</strong><small id="localFormatText">Como el archivo preparado</small><em class="mono">Tamaño pendiente</em></span>
+          <span class="radio-check"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg></span>
+        </div>
+      </div>
+
+      <button class="advanced-toggle" id="advancedToggle" type="button" aria-expanded="false">
+        <span>Opciones avanzadas</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+      </button>
+      <div class="advanced-options is-hidden" id="advancedOptions">
+        <label>Resolución<select id="resolutionSelect"><option value="">Mejor disponible</option></select></label>
+        <label>Formato<select id="formatSelect"><option value="mp4">MP4</option></select></label>
+        <p class="backend-note mini-note">Los tamaños agregados y las alternativas M4A/OPUS necesitan información o acciones que el backend actual no expone.</p>
+      </div>
+
+      <div class="backend-note export-note" id="trimProgressNote">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4M12 17h.01" /><circle cx="12" cy="12" r="9" /></svg>
+        <span>El recorte actual no publica progreso por fases. La descarga comenzará cuando ffmpeg termine.</span>
+      </div>
+
+      <button class="btn primary large full-width" id="confirmExportBtn" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
+        Descargar
+      </button>
+    </div>
+
+    <div class="export-progress-view is-hidden" id="exportProgressView">
+      <h3>Preparando tu archivo</h3>
+      <div class="phase-list">
+        <div class="phase is-active" id="downloadPhase"><span class="phase-spinner"></span><span>Descargando archivo</span><div class="phase-progress"><i id="exportProgressFill"></i></div><em class="mono" id="exportProgressPercent">0 %</em></div>
+        <div class="phase" id="processPhase"><span class="phase-dot"></span><span>Combinando y procesando</span></div>
+      </div>
+      <p class="mono progress-file" id="progressFileName">mediaflow.mp4</p>
+    </div>
+
+    <div class="export-result-view is-hidden" id="exportSuccessView">
+      <div class="result-icon success"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg></div>
+      <h3>Tu archivo está listo</h3>
+      <p class="mono" id="successFileName">mediaflow.mp4</p>
+      <div class="result-actions"><button class="btn primary" id="saveFileBtn" type="button">Guardar archivo</button><button class="btn ghost" type="button" data-close-modal>Cerrar</button></div>
+    </div>
+
+    <div class="export-result-view is-hidden" id="exportErrorView">
+      <div class="result-icon error"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 20h16a2 2 0 0 0 1.73-2Z" /><path d="M12 9v4M12 17h.01" /></svg></div>
+      <h3>Algo ha salido mal al preparar el archivo</h3>
+      <p id="exportErrorText">No se pudo completar la descarga.</p>
+      <div class="result-actions"><button class="btn primary" id="retryExportBtn" type="button">Reintentar</button><button class="btn ghost" type="button" data-close-modal>Cerrar</button></div>
+    </div>
+  </section>
+
+  <section class="modal discard-modal is-hidden" id="discardModal" role="dialog" aria-modal="true" aria-labelledby="discardTitle">
+    <h2 id="discardTitle">¿Empezar de nuevo?</h2>
+    <p>Perderás el corte y los subtítulos de este trabajo.</p>
+    <div class="modal-actions"><button class="btn secondary" type="button" data-close-modal>Cancelar</button><a class="btn destructive" href="/">Descartar y empezar</a></div>
+  </section>
+</div>
+<div class="toast-region" id="toastRegion" aria-live="polite"></div>
+<iframe class="download-frame" id="downloadFrame" name="downloadFrame" title="Descarga" aria-hidden="true"></iframe>
+{{ end }}
