@@ -14,21 +14,21 @@ No describe cambios ya resueltos de maquetación, temas, recorte, waveform o zoo
 
 | Prioridad | Área | Situación actual en el frontend | Dependencia pendiente |
 |---|---|---|---|
-| P0 | Tarjeta del medio (P2) | Muestra placeholders explícitos | Metadatos: título, miniatura, duración, tipo y origen |
+| Hecho | Tarjeta del medio (P2) | Muestra metadatos reales y fallback visual | Ninguna para la tarjeta; la continuidad de sesión se abordará con el proxy |
 | P0 | Modal de descarga | Usa formatos crudos y muestra tamaños pendientes | Catálogo de salidas agrupado por resolución/formato con tamaño total estimado |
 | P1 | Proxy de edición | Se prepara al pulsar **Editar** y no en segundo plano | Proxy ligero, progreso, reintento y cancelación asociados a una sesión |
 | P1 | Archivo local | Solo se conserva el nombre técnico del staging | Metadatos del archivo original y catálogo real de conversiones |
 | P1 | Recorte/exportación | La petición es síncrona y no publica fases | Trabajo asíncrono de recorte con progreso, error, reintento y descarga posterior |
 | P1 | Errores | Algunos endpoints responden texto plano | Errores JSON estables, localizables y recuperables |
 | P1 | Ciclo de vida de trabajos | **Nuevo** no puede cancelar procesos en backend | Cancelación de proxy, descarga, recorte y subtítulos |
-| P2 | Subtítulos | Panel visible pero desactivado | Transcripción, traducción, WebVTT/SRT, regeneración y exportación |
+| Fuera de esta fase | Subtítulos | Panel visible pero desactivado | Se abordará más adelante cuando exista acceso a IA para transcripción y traducción |
 | P2 | Nombre de salida | Se utilizan nombres genéricos `mediaflow-*` | Nombre sugerido basado en título o archivo original y operación aplicada |
 
 ## 3. Capacidades que ya ofrece el backend
 
 El frontend puede utilizar actualmente:
 
-- `POST /api/formats`: obtiene formatos crudos de `yt-dlp` y devuelve filas HTML.
+- `POST /api/formats`: obtiene metadatos y formatos de `yt-dlp`, y los devuelve en un parcial HTML para HTMX.
 - `POST /api/stage/start`: inicia la preparación de un medio remoto.
 - `GET /api/progress?id=…`: publica estado y porcentaje de staging o descarga.
 - `POST /api/download/start`: inicia una descarga final en segundo plano.
@@ -41,60 +41,46 @@ La lógica frontend de reproducción, selección del corte, timecodes, waveform,
 
 ## 4. Inventario detallado
 
-### 4.1. Metadatos para la tarjeta del medio (P2)
+### 4.1. Metadatos para la tarjeta del medio (P2) — Resuelto el 22/08/2026
 
 **Estado actual**
 
-`POST /api/formats` solo proporciona filas con formatos. No entrega los metadatos necesarios para construir la tarjeta diseñada. Por ello, la interfaz muestra de forma intencionada:
+`POST /api/formats` entrega en el mismo parcial HTMX los formatos y un contrato de metadatos con:
 
-- `Título pendiente del backend`.
-- Badge `Metadatos pendientes`.
-- Duración `--:--`.
-- Una onda genérica en lugar de miniatura.
-- El dominio de la URL inferido en el navegador como origen.
-
-Marcadores actuales:
-
-- `web/templates/pages/home.html`: `mediaThumbnail`, `mediaDuration`, `mediaCardTitle`, `sourceBadge` y `mediaMeta`.
-- `web/static/js/app.js`: funciones `sourceName()` y `revealMediaCard()`.
-
-**Información necesaria**
-
-- Identificador estable del medio o de la sesión.
+- Identificador de la fuente.
 - Título.
-- URL de miniatura o indicación de que no existe.
-- Duración exacta en segundos.
-- Tipo: `video` o `audio`.
-- Fuente detectada: YouTube, Vimeo, Instagram, etc.
-- Opcionalmente: ancho, alto y nombre del autor/canal si producto decide mostrarlos en el futuro.
+- URL de miniatura HTTP(S).
+- Duración en segundos.
+- Tipo de medio: vídeo o audio.
+- Fuente detectada.
+- Dimensiones, con inferencia desde los formatos cuando el resultado principal no las incluye.
 
-**Contrato orientativo**
+La tarjeta muestra título, miniatura, duración, tipo y origen reales. Si no existe miniatura o no puede cargarse, conserva la onda visual como fallback. La detección del dominio en JavaScript permanece únicamente como fallback de compatibilidad.
 
-Puede ampliarse `/api/formats` o crearse un endpoint de análisis. Ejemplo conceptual:
+**Contrato implementado**
 
-```json
-{
-  "sourceId": "src_123",
-  "title": "Cómo entrenar a tu dragón — charla completa",
-  "thumbnailUrl": "https://…",
-  "durationSeconds": 3734.25,
-  "mediaType": "video",
-  "sourceName": "YouTube",
-  "width": 1920,
-  "height": 1080
-}
+El parcial incluye una fila técnica oculta `#mediaMetadata` con los siguientes atributos:
+
+```text
+data-source-id
+data-title
+data-thumbnail-url
+data-duration-seconds
+data-media-type
+data-source-name
+data-width
+data-height
 ```
 
-**Cambio frontend cuando esté disponible**
+Este formato conserva el endpoint y el flujo HTMX existentes. Podrá sustituirse por un DTO JSON si el futuro modelo de sesión hace innecesaria la tabla técnica.
 
-1. Sustituir los placeholders de P2 por los valores devueltos.
-2. Eliminar la nota informativa sobre metadatos pendientes.
-3. Usar la duración real también en la navegación hacia el área de trabajo mientras se prepara el proxy.
-4. Dejar de inferir el origen a partir del hostname salvo como fallback.
+**Validación realizada**
 
-**Criterio de aceptación**
+- Pruebas unitarias de extracción, clasificación, dimensiones y URLs de miniatura seguras.
+- Verificación real con un vídeo de YouTube.
+- Comprobación de la carga de miniatura y de ambos temas mediante el flujo local.
 
-La tarjeta puede pintarse completa sin texto provisional y mantiene título, miniatura y duración aunque la preparación del proxy falle.
+La propagación de estos metadatos a P3 se resolverá junto con el modelo de sesión y el proxy ligero; no bloquea ni deja incompleta la tarjeta P2.
 
 ---
 
@@ -470,17 +456,13 @@ El nombre mostrado antes de guardar coincide con el nombre ofrecido por el naveg
 3. **Modelo de sesión y proxy ligero.** Permite el comportamiento real P1 → P2 → P3 del diseño.
 4. **Errores JSON y cancelación.** Hace recuperables y seguros los procesos asíncronos.
 5. **Recorte/exportación asíncronos.** Completa M2 con fases reales.
-6. **Subtítulos.** Activa los cuatro estados del panel y su integración con exportación.
+6. **Subtítulos, fuera de la fase actual.** Se retomarán cuando exista acceso a IA para transcripción y traducción.
 7. **Nombre final y refinamientos.** Retira los últimos placeholders del modal de progreso.
 
 ## 6. Lista de retirada de placeholders
 
 Cuando los contratos estén disponibles, buscar y eliminar o sustituir estos textos:
 
-- `Metadatos pendientes`.
-- `Título pendiente del backend`.
-- `duración pendiente`.
-- `El endpoint actual no devuelve título, miniatura ni duración`.
 - `El proxy ligero en segundo plano requiere soporte adicional del backend`.
 - `Tamaño total pendiente`.
 - `Tamaño estimado pendiente`.
@@ -508,4 +490,3 @@ El trabajo pendiente se considera cerrado cuando:
 - Todos los trabajos se pueden reintentar o cancelar según corresponda.
 - Los errores son locales, estructurados y no destruyen el trabajo del usuario.
 - El nombre mostrado del resultado coincide con el nombre descargado.
-

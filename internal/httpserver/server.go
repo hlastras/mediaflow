@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -147,9 +148,23 @@ func mustBuildTemplates(base string) map[string]*template.Template {
 // --- Formats API ---
 
 type ytDlpResult struct {
-	Formats  []ytDlpFormat `json:"formats"`
-	Entries  []ytDlpResult `json:"entries"`
-	Language string        `json:"language"`
+	ID           string           `json:"id"`
+	Title        string           `json:"title"`
+	Thumbnail    string           `json:"thumbnail"`
+	Thumbnails   []ytDlpThumbnail `json:"thumbnails"`
+	Duration     float64          `json:"duration"`
+	Extractor    string           `json:"extractor"`
+	ExtractorKey string           `json:"extractor_key"`
+	WebpageURL   string           `json:"webpage_url"`
+	Width        int              `json:"width"`
+	Height       int              `json:"height"`
+	Formats      []ytDlpFormat    `json:"formats"`
+	Entries      []ytDlpResult    `json:"entries"`
+	Language     string           `json:"language"`
+}
+
+type ytDlpThumbnail struct {
+	URL string `json:"url"`
 }
 
 type ytDlpFormat struct {
@@ -200,6 +215,18 @@ type formatsViewData struct {
 	Formats     []formatVM
 	BestAudioID string
 	BestVideoID string
+	Metadata    mediaMetadataVM
+}
+
+type mediaMetadataVM struct {
+	SourceID        string
+	Title           string
+	ThumbnailURL    string
+	DurationSeconds float64
+	MediaType       string
+	SourceName      string
+	Width           int
+	Height          int
 }
 
 // hasFormatWarnings checks if stderr contains warnings about missing formats
@@ -346,8 +373,10 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 	sorted := NewFormatSorter().Sort(filtered)
 	// Compute best selections for convenience in UI
 	bestAudio, bestVideo := computeBestIDs(sorted)
-	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo}
+	metadata := buildMediaMetadata(result, url, sorted)
+	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo, Metadata: metadata}
 	t := s.templates["home"]
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, "formats_tbody", data); err != nil {
 		log.Printf("template render formats: %v", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -355,6 +384,110 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.Printf("/api/formats ok url=%q dur=%s formats=%d (raw=%d)", url, time.Since(start), len(sorted), len(vms))
+}
+
+func buildMediaMetadata(result ytDlpResult, requestURL string, formats []formatVM) mediaMetadataVM {
+	mediaType := "audio"
+	for _, format := range formats {
+		if format.Kind == "video" || format.Kind == "av" {
+			mediaType = "video"
+			break
+		}
+	}
+
+	title := strings.TrimSpace(result.Title)
+	if title == "" {
+		title = strings.TrimSpace(result.ID)
+	}
+	if title == "" {
+		title = "Medio analizado"
+	}
+
+	thumbnailURL := safeRemoteImageURL(result.Thumbnail)
+	if thumbnailURL == "" {
+		for i := len(result.Thumbnails) - 1; i >= 0; i-- {
+			if candidate := safeRemoteImageURL(result.Thumbnails[i].URL); candidate != "" {
+				thumbnailURL = candidate
+				break
+			}
+		}
+	}
+
+	width, height := result.Width, result.Height
+	if width <= 0 || height <= 0 {
+		for _, format := range formats {
+			candidateWidth, candidateHeight := parseResolution(format.Resolution)
+			if candidateWidth*candidateHeight > width*height {
+				width, height = candidateWidth, candidateHeight
+			}
+		}
+	}
+
+	return mediaMetadataVM{
+		SourceID:        strings.TrimSpace(result.ID),
+		Title:           title,
+		ThumbnailURL:    thumbnailURL,
+		DurationSeconds: max(result.Duration, 0),
+		MediaType:       mediaType,
+		SourceName:      mediaSourceName(result, requestURL),
+		Width:           width,
+		Height:          height,
+	}
+}
+
+func safeRemoteImageURL(raw string) string {
+	value := strings.TrimSpace(raw)
+	parsed, err := neturl.Parse(value)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ""
+	}
+	return value
+}
+
+func mediaSourceName(result ytDlpResult, requestURL string) string {
+	name := strings.ToLower(strings.TrimSpace(result.ExtractorKey))
+	if name == "" || name == "generic" {
+		name = strings.ToLower(strings.TrimSpace(result.Extractor))
+	}
+	switch {
+	case strings.Contains(name, "youtube"):
+		return "YouTube"
+	case strings.Contains(name, "twitter"):
+		return "Twitter/X"
+	case strings.Contains(name, "instagram"):
+		return "Instagram"
+	case strings.Contains(name, "vimeo"):
+		return "Vimeo"
+	case strings.Contains(name, "tiktok"):
+		return "TikTok"
+	case strings.Contains(name, "soundcloud"):
+		return "SoundCloud"
+	}
+
+	for _, raw := range []string{result.WebpageURL, requestURL} {
+		parsed, err := neturl.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Hostname() == "" {
+			continue
+		}
+		host := strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.")
+		switch {
+		case strings.Contains(host, "youtube") || host == "youtu.be":
+			return "YouTube"
+		case strings.Contains(host, "twitter") || host == "x.com":
+			return "Twitter/X"
+		case strings.Contains(host, "instagram"):
+			return "Instagram"
+		case strings.Contains(host, "vimeo"):
+			return "Vimeo"
+		case strings.Contains(host, "tiktok"):
+			return "TikTok"
+		case strings.Contains(host, "soundcloud"):
+			return "SoundCloud"
+		default:
+			return host
+		}
+	}
+	return "Origen"
 }
 
 func computeResolution(f ytDlpFormat) string {

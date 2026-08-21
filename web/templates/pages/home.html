@@ -44,20 +44,16 @@
 
   <section class="media-result is-hidden" id="mediaResult" aria-labelledby="mediaCardTitle">
     <article class="media-card">
-      <div class="media-thumbnail pending-thumbnail" id="mediaThumbnail">
+      <div class="media-thumbnail" id="mediaThumbnail">
+        <img class="media-thumbnail-image is-hidden" id="mediaThumbnailImage" alt="" referrerpolicy="no-referrer" />
         <div class="thumbnail-wave" data-brand-wave aria-hidden="true"></div>
-        <span class="pending-badge">Metadatos pendientes</span>
-        <span class="duration-chip" id="mediaDuration">--:--</span>
+        <span class="duration-chip is-hidden" id="mediaDuration"></span>
       </div>
       <div class="media-card-body">
-        <h1 id="mediaCardTitle">Título pendiente del backend</h1>
+        <h1 id="mediaCardTitle">Medio analizado</h1>
         <div class="media-meta">
           <span class="source-badge" id="sourceBadge">Origen</span>
-          <span class="mono" id="mediaMeta">duración pendiente · vídeo</span>
-        </div>
-        <div class="backend-note compact-note">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4M12 17h.01" /><circle cx="12" cy="12" r="9" /></svg>
-          <span>El endpoint actual no devuelve título, miniatura ni duración. La tarjeta queda preparada para esos datos.</span>
+          <span class="mono" id="mediaMeta">vídeo</span>
         </div>
         <div class="proxy-state" id="proxyState">
           <span class="status-dot"></span>
@@ -121,6 +117,15 @@
 {{ end }}
 
 {{ define "formats_tbody" }}
+<tr id="mediaMetadata" hidden
+  data-source-id="{{ .Metadata.SourceID }}"
+  data-title="{{ .Metadata.Title }}"
+  data-thumbnail-url="{{ .Metadata.ThumbnailURL }}"
+  data-duration-seconds="{{ .Metadata.DurationSeconds }}"
+  data-media-type="{{ .Metadata.MediaType }}"
+  data-source-name="{{ .Metadata.SourceName }}"
+  data-width="{{ .Metadata.Width }}"
+  data-height="{{ .Metadata.Height }}"><td colspan="13"></td></tr>
 {{ if .Formats }}
   {{ range .Formats }}
   <tr data-kind="{{ .Kind }}" data-id="{{ .ID }}" data-language="{{ .Language }}" data-language-preference="{{ .LanguagePreference }}" data-original="{{ .Original }}" data-auto-dubbed="{{ .AutoDubbed }}">

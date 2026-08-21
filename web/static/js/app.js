@@ -3,6 +3,7 @@
 
   const state = {
     formats: [],
+    metadata: null,
     exportContext: null,
     pendingDownloadJob: null,
     lastDownloadFields: null,
@@ -243,6 +244,70 @@
         autoDubbed: row.dataset.autoDubbed === 'true',
       };
     });
+  }
+
+  function parseMediaMetadata() {
+    const element = $('#mediaMetadata');
+    if (!element) return null;
+    const durationSeconds = Number(element.dataset.durationSeconds);
+    return {
+      sourceId: element.dataset.sourceId || '',
+      title: element.dataset.title?.trim() || 'Medio analizado',
+      thumbnailUrl: element.dataset.thumbnailUrl?.trim() || '',
+      durationSeconds: Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0,
+      mediaType: element.dataset.mediaType === 'audio' ? 'audio' : 'video',
+      sourceName: element.dataset.sourceName?.trim() || sourceName($('#urlInput')?.value),
+      width: Number(element.dataset.width) || 0,
+      height: Number(element.dataset.height) || 0,
+    };
+  }
+
+  function applyMediaMetadata(metadata) {
+    const resolved = metadata || {
+      title: 'Medio analizado',
+      thumbnailUrl: '',
+      durationSeconds: 0,
+      mediaType: selectedFormat('video') ? 'video' : 'audio',
+      sourceName: sourceName($('#urlInput')?.value),
+    };
+    const mediaTypeLabel = resolved.mediaType === 'audio' ? 'audio' : 'vídeo';
+    const durationLabel = resolved.durationSeconds > 0
+      ? secondsToClock(resolved.durationSeconds, resolved.durationSeconds >= 3600)
+      : '';
+
+    const title = $('#mediaCardTitle');
+    if (title) title.textContent = resolved.title;
+    const source = $('#sourceBadge');
+    if (source) source.textContent = resolved.sourceName;
+    const meta = $('#mediaMeta');
+    if (meta) meta.textContent = [durationLabel, mediaTypeLabel].filter(Boolean).join(' · ');
+
+    const duration = $('#mediaDuration');
+    if (duration) {
+      duration.textContent = durationLabel;
+      duration.classList.toggle('is-hidden', !durationLabel);
+    }
+
+    const thumbnail = $('#mediaThumbnail');
+    const image = $('#mediaThumbnailImage');
+    thumbnail?.classList.remove('has-thumbnail');
+    if (!image) return;
+    image.onload = () => {
+      image.classList.remove('is-hidden');
+      thumbnail?.classList.add('has-thumbnail');
+    };
+    image.onerror = () => {
+      image.classList.add('is-hidden');
+      thumbnail?.classList.remove('has-thumbnail');
+    };
+    if (resolved.thumbnailUrl) {
+      image.alt = `Miniatura de ${resolved.title}`;
+      image.src = resolved.thumbnailUrl;
+    } else {
+      image.removeAttribute('src');
+      image.alt = '';
+      image.classList.add('is-hidden');
+    }
   }
 
   function selectedFormat(kind) {
@@ -647,15 +712,14 @@
 
   function revealMediaCard() {
     state.formats = parseFormats();
+    state.metadata = parseMediaMetadata();
     if (!state.formats.length) {
       showURLError('No se encontraron formatos reproducibles para este enlace.');
       return;
     }
     setURLLoading(false);
     $('#urlInputShell')?.classList.remove('is-error');
-    $('#sourceBadge').textContent = sourceName($('#urlInput')?.value);
-    const hasVideo = Boolean(selectedFormat('video'));
-    $('#mediaMeta').textContent = `duración pendiente · ${hasVideo ? 'vídeo' : 'audio'}`;
+    applyMediaMetadata(state.metadata);
     $('#sourceScreen')?.classList.add('is-hidden');
     $('#mediaResult')?.classList.remove('is-hidden');
     $('#newJobBtn')?.classList.remove('is-hidden');

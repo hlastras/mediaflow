@@ -2,6 +2,79 @@ package httpserver
 
 import "testing"
 
+func TestBuildMediaMetadataUsesExtractorData(t *testing.T) {
+	result := ytDlpResult{
+		ID:           "video-123",
+		Title:        "Una prueba completa",
+		Thumbnail:    "https://i.example.test/thumb.jpg",
+		Duration:     191.564,
+		ExtractorKey: "Youtube",
+		Width:        1920,
+		Height:       1080,
+	}
+	formats := []formatVM{{ID: "137", Kind: "video", Resolution: "1920x1080"}}
+
+	got := buildMediaMetadata(result, "https://www.youtube.com/watch?v=video-123", formats)
+
+	if got.SourceID != "video-123" || got.Title != "Una prueba completa" {
+		t.Fatalf("unexpected identity metadata: %#v", got)
+	}
+	if got.ThumbnailURL != result.Thumbnail {
+		t.Fatalf("ThumbnailURL = %q, want %q", got.ThumbnailURL, result.Thumbnail)
+	}
+	if got.DurationSeconds != result.Duration {
+		t.Fatalf("DurationSeconds = %v, want %v", got.DurationSeconds, result.Duration)
+	}
+	if got.MediaType != "video" || got.SourceName != "YouTube" {
+		t.Fatalf("unexpected media classification: %#v", got)
+	}
+	if got.Width != 1920 || got.Height != 1080 {
+		t.Fatalf("unexpected dimensions: %dx%d", got.Width, got.Height)
+	}
+}
+
+func TestBuildMediaMetadataFallsBackSafely(t *testing.T) {
+	result := ytDlpResult{
+		ID:         "audio-123",
+		Thumbnail:  "javascript:alert(1)",
+		Thumbnails: []ytDlpThumbnail{{URL: "not-a-url"}, {URL: "https://cdn.example.test/audio.jpg"}},
+		Duration:   -3,
+		WebpageURL: "https://soundcloud.com/example/audio-123",
+	}
+	formats := []formatVM{{ID: "140", Kind: "audio", Resolution: "audio only"}}
+
+	got := buildMediaMetadata(result, "https://fallback.invalid/audio", formats)
+
+	if got.Title != "audio-123" {
+		t.Fatalf("Title = %q, want source id fallback", got.Title)
+	}
+	if got.ThumbnailURL != "https://cdn.example.test/audio.jpg" {
+		t.Fatalf("ThumbnailURL = %q, want safe fallback thumbnail", got.ThumbnailURL)
+	}
+	if got.DurationSeconds != 0 {
+		t.Fatalf("DurationSeconds = %v, want zero for invalid duration", got.DurationSeconds)
+	}
+	if got.MediaType != "audio" || got.SourceName != "SoundCloud" {
+		t.Fatalf("unexpected fallback classification: %#v", got)
+	}
+}
+
+func TestBuildMediaMetadataInfersDimensionsFromFormats(t *testing.T) {
+	formats := []formatVM{
+		{ID: "136", Kind: "video", Resolution: "1280x720"},
+		{ID: "137", Kind: "video", Resolution: "1920x1080"},
+	}
+
+	got := buildMediaMetadata(ytDlpResult{Title: "Vídeo"}, "https://media.example.test/watch/1", formats)
+
+	if got.Width != 1920 || got.Height != 1080 {
+		t.Fatalf("dimensions = %dx%d, want 1920x1080", got.Width, got.Height)
+	}
+	if got.SourceName != "media.example.test" {
+		t.Fatalf("SourceName = %q, want hostname fallback", got.SourceName)
+	}
+}
+
 func TestBestAudioPrefersOriginalTrackBeforeBitrate(t *testing.T) {
 	items := []formatVM{
 		{ID: "251-0", Kind: "audio", ABR: "141k", Language: "en-US", AutoDubbed: true, LanguagePreference: -1},
