@@ -15,7 +15,7 @@ No describe cambios ya resueltos de maquetación, temas, recorte, waveform o zoo
 | Prioridad | Área | Situación actual en el frontend | Dependencia pendiente |
 |---|---|---|---|
 | Hecho | Tarjeta del medio (P2) | Muestra metadatos reales y fallback visual | Ninguna para la tarjeta; la continuidad de sesión se abordará con el proxy |
-| P0 | Modal de descarga | Usa formatos crudos y muestra tamaños pendientes | Catálogo de salidas agrupado por resolución/formato con tamaño total estimado |
+| Hecho | Modal de descarga remota | Usa catálogo normalizado, tamaños y opciones ejecutables | El catálogo de archivos locales permanece en su tarea P1 |
 | P1 | Proxy de edición | Se prepara al pulsar **Editar** y no en segundo plano | Proxy ligero, progreso, reintento y cancelación asociados a una sesión |
 | P1 | Archivo local | Solo se conserva el nombre técnico del staging | Metadatos del archivo original y catálogo real de conversiones |
 | P1 | Recorte/exportación | La petición es síncrona y no publica fases | Trabajo asíncrono de recorte con progreso, error, reintento y descarga posterior |
@@ -32,6 +32,7 @@ El frontend puede utilizar actualmente:
 - `POST /api/stage/start`: inicia la preparación de un medio remoto.
 - `GET /api/progress?id=…`: publica estado y porcentaje de staging o descarga.
 - `POST /api/download/start`: inicia una descarga final en segundo plano.
+- Las descargas remotas aceptan un `option_id` opaco para MP4, MP3, M4A u OPUS.
 - `GET /download/:id`: entrega una descarga finalizada.
 - `POST /api/upload`: almacena un archivo local y devuelve su ruta de staging.
 - `GET /media/:file`: sirve el medio preparado para previsualización.
@@ -124,74 +125,51 @@ P2 informa del progreso real sin bloquear **Editar** ni **Descargar**, y P3 pued
 
 ---
 
-### 4.3. Catálogo de exportación y tamaños estimados
+### 4.3. Catálogo de exportación y tamaños estimados — Resuelto el 22/08/2026
 
 **Estado actual**
 
-El frontend oculta la tabla técnica de `yt-dlp` y agrupa visualmente sus filas lo mejor posible. Sin embargo:
+El backend genera un catálogo normalizado junto con el análisis de formatos. El modal remoto ya no agrupa resoluciones ni combina IDs técnicos por su cuenta.
 
-- El tamaño de una pista de vídeo no equivale al tamaño final de vídeo más audio.
-- No existe un tamaño estimado de la salida recodificada.
-- No se conoce una opción canónica de `mejor calidad` ya normalizada.
-- La agrupación por resolución se realiza en cliente y puede contener información incompleta.
-- MP3 funciona como salida de audio; M4A y OPUS aparecen desactivados con el texto `pendiente backend`.
-- No hay catálogo específico para archivo local.
+Para cada pista de audio, el catálogo ofrece:
 
-Marcadores actuales:
+- Una opción MP4 por resolución compatible, priorizando vídeo H.264 y audio AAC.
+- Tamaño total de MP4 como suma de vídeo y audio.
+- MP3 a 192 kb/s, M4A y OPUS como salidas ejecutables.
+- Tamaño exacto cuando la salida reutiliza directamente una pista y `yt-dlp` lo conoce; los MP4 combinados se marcan como aproximados por el overhead del contenedor.
+- Una opción recomendada de vídeo y otra de audio.
+- Identificadores opacos que encapsulan formatos de origen y contenedor final.
 
-- `web/templates/partials/modals.html`: `videoSizeText`, `audioSizeText`, `resolutionSelect`, `formatSelect` y la nota de opciones pendientes.
-- `web/static/js/app.js`: `parseFormats()`, `populateRemoteExport()`, `updateExportKindUI()` y `buildRemoteFields()`.
+El backend conserva temporalmente los campos antiguos `format_id`, `video_id`, `audio_id` y `container` para no romper staging ni clientes existentes, pero el modal de descarga envía solamente la URL y `option_id`.
 
-**Información necesaria**
+**Contrato implementado**
 
-El backend debe exponer opciones orientadas a producto, no codecs crudos:
+Cada salida se incluye como una fila técnica oculta `data-output-option` en el parcial HTMX, con:
 
-- Opción recomendada de vídeo.
-- Resoluciones disponibles, una entrada por resolución.
-- Formato final normalizado, inicialmente MP4 para vídeo.
-- Opción recomendada de audio.
-- Formatos de audio realmente ejecutables: MP3, M4A y OPUS.
-- Tamaño estimado total de cada salida.
-- Identificador opaco de cada opción para no reconstruir combinaciones de `format_id` en el navegador.
-- Indicación de si el tamaño es exacto o aproximado.
-
-**Contrato orientativo**
-
-```json
-{
-  "outputs": {
-    "video": [
-      {
-        "optionId": "video_1080_mp4",
-        "resolution": 1080,
-        "format": "mp4",
-        "estimatedBytes": 471859200,
-        "recommended": true
-      }
-    ],
-    "audio": [
-      {
-        "optionId": "audio_best_m4a",
-        "format": "m4a",
-        "estimatedBytes": 24117248,
-        "recommended": true
-      }
-    ]
-  }
-}
+```text
+data-option-id
+data-output-kind
+data-output-format
+data-output-resolution
+data-output-quality
+data-estimated-bytes
+data-estimated-size
+data-approximate
+data-recommended
+data-track-key
 ```
 
-**Cambio frontend cuando esté disponible**
+La asociación por pista permite que la opción de idioma elegida en P2 también se respete al exportar vídeo o audio.
 
-1. Dejar de leer celdas de una tabla HTML oculta.
-2. Pintar las radio-tarjetas y selects directamente desde `outputs`.
-3. Mostrar tamaños con el indicador aproximado cuando corresponda.
-4. Activar M4A/OPUS únicamente si existe una opción ejecutable.
-5. Enviar solo `optionId` al iniciar la descarga.
+**Validación realizada**
 
-**Criterio de aceptación**
+- Pruebas unitarias del catálogo, estimaciones, prioridades y codificación de opciones.
+- Verificación real de MP4 H.264/AAC, MP3, M4A/AAC y OPUS mediante `ffprobe`.
+- Comparación entre tamaños estimados y archivos resultantes.
+- Flujo completo desde el modal hasta el estado **Tu archivo está listo**.
+- Comprobación visual en escritorio y móvil.
 
-El modal no muestra `Tamaño pendiente`, nunca expone codecs y cada opción visible puede descargarse correctamente.
+El catálogo específico para un archivo subido no forma parte de este punto y continúa registrado en 4.4.
 
 ---
 
@@ -451,7 +429,7 @@ El nombre mostrado antes de guardar coincide con el nombre ofrecido por el naveg
 
 ## 5. Orden recomendado de implementación
 
-1. **Metadatos de análisis y catálogo de salidas.** Completa P2 y el modal sin cambiar todavía el procesamiento.
+1. **Completado: metadatos de análisis y catálogo de salidas remotas.**
 2. **Metadatos de archivo local.** Elimina inferencias por extensión y conserva el nombre original.
 3. **Modelo de sesión y proxy ligero.** Permite el comportamiento real P1 → P2 → P3 del diseño.
 4. **Errores JSON y cancelación.** Hace recuperables y seguros los procesos asíncronos.
@@ -464,12 +442,7 @@ El nombre mostrado antes de guardar coincide con el nombre ofrecido por el naveg
 Cuando los contratos estén disponibles, buscar y eliminar o sustituir estos textos:
 
 - `El proxy ligero en segundo plano requiere soporte adicional del backend`.
-- `Tamaño total pendiente`.
-- `Tamaño estimado pendiente`.
 - `Tamaño pendiente`.
-- `M4A · pendiente backend`.
-- `OPUS · pendiente backend`.
-- `Los tamaños agregados y las alternativas M4A/OPUS…`.
 - `El recorte actual no publica progreso por fases…`.
 - `Pendiente de backend` en el panel de subtítulos.
 - `No existe un endpoint para transcribir, traducir o devolver WebVTT`.

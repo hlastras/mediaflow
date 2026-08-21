@@ -10,13 +10,13 @@
         <label class="export-card is-selected" data-export-kind="video">
           <input type="radio" name="exportKind" value="video" checked />
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z" /><rect x="2" y="6" width="14" height="12" rx="2" /></svg>
-          <span><strong>Vídeo</strong><small id="videoQualityText">Mejor calidad disponible · MP4</small><em class="mono" id="videoSizeText">Tamaño total pendiente</em></span>
+          <span><strong>Vídeo</strong><small id="videoQualityText">Mejor calidad disponible · MP4</small><em class="mono" id="videoSizeText">—</em></span>
           <span class="radio-check"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg></span>
         </label>
         <label class="export-card" data-export-kind="audio">
           <input type="radio" name="exportKind" value="audio" />
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
-          <span><strong>Solo audio</strong><small>Mejor calidad disponible · MP3</small><em class="mono" id="audioSizeText">Tamaño estimado pendiente</em></span>
+          <span><strong>Solo audio</strong><small id="audioQualityText">Mejor calidad disponible · MP3</small><em class="mono" id="audioSizeText">—</em></span>
           <span class="radio-check"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg></span>
         </label>
       </div>
@@ -36,7 +36,6 @@
       <div class="advanced-options is-hidden" id="advancedOptions">
         <label>Resolución<select id="resolutionSelect"><option value="">Mejor disponible</option></select></label>
         <label>Formato<select id="formatSelect"><option value="mp4">MP4</option></select></label>
-        <p class="backend-note mini-note">Los tamaños agregados y las alternativas M4A/OPUS necesitan información o acciones que el backend actual no expone.</p>
       </div>
 
       <div class="backend-note export-note" id="trimProgressNote">

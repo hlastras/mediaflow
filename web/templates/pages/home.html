@@ -126,6 +126,19 @@
   data-source-name="{{ .Metadata.SourceName }}"
   data-width="{{ .Metadata.Width }}"
   data-height="{{ .Metadata.Height }}"><td colspan="13"></td></tr>
+{{ range .OutputOptions }}
+<tr hidden data-output-option
+  data-option-id="{{ .OptionID }}"
+  data-output-kind="{{ .Kind }}"
+  data-output-format="{{ .Format }}"
+  data-output-resolution="{{ .Resolution }}"
+  data-output-quality="{{ .Quality }}"
+  data-estimated-bytes="{{ .EstimatedBytes }}"
+  data-estimated-size="{{ .EstimatedSize }}"
+  data-approximate="{{ .Approximate }}"
+  data-recommended="{{ .Recommended }}"
+  data-track-key="{{ .TrackKey }}"><td colspan="13"></td></tr>
+{{ end }}
 {{ if .Formats }}
   {{ range .Formats }}
   <tr data-kind="{{ .Kind }}" data-id="{{ .ID }}" data-language="{{ .Language }}" data-language-preference="{{ .LanguagePreference }}" data-original="{{ .Original }}" data-auto-dubbed="{{ .AutoDubbed }}">

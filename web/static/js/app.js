@@ -3,10 +3,12 @@
 
   const state = {
     formats: [],
+    outputs: [],
     metadata: null,
     exportContext: null,
     pendingDownloadJob: null,
     lastDownloadFields: null,
+    lastDownloadOutput: null,
     trim: null,
   };
 
@@ -169,9 +171,11 @@
     $$('input[name="exportKind"]').forEach((radio) => {
       radio.addEventListener('change', updateExportKindUI);
     });
+    $('#resolutionSelect')?.addEventListener('change', syncRemoteExportSummary);
+    $('#formatSelect')?.addEventListener('change', syncRemoteExportSummary);
     $('#confirmExportBtn')?.addEventListener('click', confirmExport);
     $('#retryExportBtn')?.addEventListener('click', () => {
-      if (state.exportContext === 'remote' && state.lastDownloadFields) startRemoteExport(state.lastDownloadFields);
+      if (state.exportContext === 'remote' && state.lastDownloadFields) startRemoteExport(state.lastDownloadFields, state.lastDownloadOutput);
     });
     $('#saveFileBtn')?.addEventListener('click', () => {
       if (!state.pendingDownloadJob) return;
@@ -200,20 +204,27 @@
       card.classList.toggle('is-selected', card.dataset.exportKind === kind);
     });
     const formatSelect = $('#formatSelect');
-    const resolution = $('#resolutionSelect')?.closest('label');
-    if (!formatSelect) return;
+    const resolutionSelect = $('#resolutionSelect');
+    const resolution = resolutionSelect?.closest('label');
+    if (!formatSelect || !resolutionSelect) return;
+    const outputs = outputOptionsFor(kind);
     formatSelect.replaceChildren();
+    resolutionSelect.replaceChildren();
     if (kind === 'audio') {
       resolution?.classList.add('is-hidden');
-      formatSelect.add(new Option('MP3', 'mp3'));
-      formatSelect.add(new Option('M4A · pendiente backend', 'm4a'));
-      formatSelect.options[1].disabled = true;
-      formatSelect.add(new Option('OPUS · pendiente backend', 'opus'));
-      formatSelect.options[2].disabled = true;
+      outputs.forEach((output) => {
+        const label = `${output.format.toUpperCase()} · ${output.estimatedSize}`;
+        formatSelect.add(new Option(label, output.id, false, output.recommended));
+      });
     } else {
       resolution?.classList.remove('is-hidden');
       formatSelect.add(new Option('MP4', 'mp4'));
+      outputs.forEach((output) => {
+        const label = `${output.quality} · ${output.estimatedSize}`;
+        resolutionSelect.add(new Option(label, output.id, false, output.recommended));
+      });
     }
+    syncRemoteExportSummary();
   }
 
   function parseFormats() {
@@ -244,6 +255,21 @@
         autoDubbed: row.dataset.autoDubbed === 'true',
       };
     });
+  }
+
+  function parseOutputOptions() {
+    return $$('#formatsBody tr[data-output-option]').map((row) => ({
+      id: row.dataset.optionId || '',
+      kind: row.dataset.outputKind || '',
+      format: row.dataset.outputFormat || '',
+      resolution: row.dataset.outputResolution || '',
+      quality: row.dataset.outputQuality || '',
+      estimatedBytes: Number(row.dataset.estimatedBytes) || 0,
+      estimatedSize: row.dataset.estimatedSize || 'No disponible',
+      approximate: row.dataset.approximate === 'true',
+      recommended: row.dataset.recommended === 'true',
+      trackKey: row.dataset.trackKey || '',
+    })).filter((output) => output.id && output.kind && output.format);
   }
 
   function parseMediaMetadata() {
@@ -542,7 +568,7 @@
     syncEditButtonAvailability();
   }
 
-  function buildRemoteFields(kind = 'video', preferredFormatID = '') {
+  function buildStageFields(kind = 'video', preferredFormatID = '') {
     const audio = preferredFormatID && kind === 'audio' ? formatByID(preferredFormatID) : selectedFormat('audio');
     if (kind === 'audio') {
       if (!audio || !['audio', 'video', 'av'].includes(audio.kind)) throw new Error('No hay un formato de audio disponible.');
@@ -558,9 +584,57 @@
     return { url: $('#urlInput')?.value.trim(), video_id: video.id, audio_id: audio.id, container: 'mp4' };
   }
 
+  function selectedOutputTrackKey() {
+    const selectedTrack = $('#mediaAudioTrackSelect')?.value;
+    if (selectedTrack) return selectedTrack;
+    const selectedAudio = selectedFormat('audio');
+    if (selectedAudio) return audioTrackKey(selectedAudio);
+    return 'embedded';
+  }
+
+  function outputOptionsFor(kind) {
+    const candidates = state.outputs.filter((output) => output.kind === kind);
+    const trackKey = selectedOutputTrackKey();
+    const matchingTrack = candidates.filter((output) => output.trackKey === trackKey);
+    if (matchingTrack.length) return matchingTrack;
+    const embedded = candidates.filter((output) => output.trackKey === 'embedded');
+    return embedded.length ? embedded : candidates;
+  }
+
+  function selectedOutputOption(kind) {
+    const outputs = outputOptionsFor(kind);
+    const selectedID = kind === 'audio' ? $('#formatSelect')?.value : $('#resolutionSelect')?.value;
+    return outputs.find((output) => output.id === selectedID)
+      || outputs.find((output) => output.recommended)
+      || outputs[0]
+      || null;
+  }
+
+  function syncRemoteExportSummary() {
+    const video = selectedOutputOption('video');
+    const audio = selectedOutputOption('audio');
+    if (video) {
+      $('#videoQualityText').textContent = `${video.quality || video.resolution || 'Mejor calidad'} · ${video.format.toUpperCase()}`;
+      $('#videoSizeText').textContent = video.estimatedSize;
+    }
+    if (audio) {
+      $('#audioQualityText').textContent = `Mejor calidad disponible · ${audio.format.toUpperCase()}`;
+      $('#audioSizeText').textContent = audio.estimatedSize;
+    }
+  }
+
+  function buildRemoteDownloadFields(kind = 'video') {
+    const output = selectedOutputOption(kind);
+    if (!output) throw new Error(`No hay una salida de ${kind === 'audio' ? 'audio' : 'vídeo'} disponible.`);
+    return {
+      fields: { url: $('#urlInput')?.value.trim(), option_id: output.id },
+      output,
+    };
+  }
+
   function populateRemoteExport() {
-    const video = selectedFormat('video');
-    const audio = selectedFormat('audio');
+    const video = outputOptionsFor('video')[0];
+    const audio = outputOptionsFor('audio')[0];
     const videoCard = $('.export-card[data-export-kind="video"]');
     const audioCard = $('.export-card[data-export-kind="audio"]');
     videoCard?.classList.toggle('is-hidden', !video);
@@ -568,21 +642,6 @@
     const defaultKind = video ? 'video' : 'audio';
     const defaultRadio = $(`input[name="exportKind"][value="${defaultKind}"]`);
     if (defaultRadio) defaultRadio.checked = true;
-
-    if (video) {
-      $('#videoQualityText').textContent = `${video.resolution || 'Mejor calidad disponible'} · MP4`;
-      $('#videoSizeText').textContent = video.size ? `${video.size} de vídeo · total pendiente` : 'Tamaño total pendiente';
-    }
-    if (audio) $('#audioSizeText').textContent = audio.size || 'Tamaño estimado pendiente';
-
-    const resolution = $('#resolutionSelect');
-    if (resolution) {
-      resolution.replaceChildren();
-      videoQualityFormats().forEach((format) => {
-        const label = [format.resolution || format.id, format.size].filter(Boolean).join(' · ');
-        resolution.add(new Option(label, format.id, false, format.id === video?.id));
-      });
-    }
     updateExportKindUI();
   }
 
@@ -635,8 +694,9 @@
     }
   }
 
-  async function startRemoteExport(fields) {
+  async function startRemoteExport(fields, output) {
     state.lastDownloadFields = fields;
+    state.lastDownloadOutput = output;
     $('#exportOptionsView')?.classList.add('is-hidden');
     $('#exportErrorView')?.classList.add('is-hidden');
     $('#exportSuccessView')?.classList.add('is-hidden');
@@ -647,7 +707,8 @@
     $('#processPhase')?.classList.remove('is-active', 'is-done');
     $('#exportProgressFill').style.width = '0%';
     $('#exportProgressPercent').textContent = '0 %';
-    $('#progressFileName').textContent = `mediaflow.${fields.container || 'mp4'}`;
+    const outputFormat = output?.format || 'mp4';
+    $('#progressFileName').textContent = `mediaflow.${outputFormat}`;
 
     try {
       const jobID = await submitDownloadJob(fields);
@@ -665,7 +726,7 @@
       $('#exportProgressView')?.classList.add('is-hidden');
       $('#exportSuccessView')?.classList.remove('is-hidden');
       $('#exportModal')?.classList.remove('is-processing');
-      $('#successFileName').textContent = job.fileName || `mediaflow.${fields.container || 'mp4'}`;
+      $('#successFileName').textContent = job.fileName || `mediaflow.${outputFormat}`;
       $('#saveFileBtn')?.focus();
     } catch (error) {
       $('#exportProgressView')?.classList.add('is-hidden');
@@ -684,7 +745,8 @@
     }
     try {
       const kind = $('input[name="exportKind"]:checked')?.value || 'video';
-      startRemoteExport(buildRemoteFields(kind));
+      const request = buildRemoteDownloadFields(kind);
+      startRemoteExport(request.fields, request.output);
     } catch (error) {
       showToast(error.message, 'error');
     }
@@ -712,6 +774,7 @@
 
   function revealMediaCard() {
     state.formats = parseFormats();
+    state.outputs = parseOutputOptions();
     state.metadata = parseMediaMetadata();
     if (!state.formats.length) {
       showURLError('No se encontraron formatos reproducibles para este enlace.');
@@ -785,7 +848,7 @@
       const preferredFormatID = kind === 'audio'
         ? $('#mediaAudioQualitySelect')?.value
         : $('#mediaVideoQualitySelect')?.value;
-      const fields = buildRemoteFields(kind, preferredFormatID);
+      const fields = buildStageFields(kind, preferredFormatID);
       const body = new URLSearchParams(fields);
       const response = await fetch('/api/stage/start', {
         method: 'POST',

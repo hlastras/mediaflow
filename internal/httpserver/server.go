@@ -196,6 +196,8 @@ type formatVM struct {
 	FPS                string
 	Channels           string
 	FileSize           string
+	FileSizeBytes      int64
+	FileSizeApprox     bool
 	TBR                string
 	Protocol           string
 	VCodec             string
@@ -212,10 +214,11 @@ type formatVM struct {
 }
 
 type formatsViewData struct {
-	Formats     []formatVM
-	BestAudioID string
-	BestVideoID string
-	Metadata    mediaMetadataVM
+	Formats       []formatVM
+	BestAudioID   string
+	BestVideoID   string
+	Metadata      mediaMetadataVM
+	OutputOptions []outputOptionVM
 }
 
 type mediaMetadataVM struct {
@@ -344,6 +347,12 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 
 	vms := make([]formatVM, 0, len(result.Formats))
 	for _, f := range result.Formats {
+		fileSizeBytes := f.Filesize
+		fileSizeApprox := false
+		if fileSizeBytes <= 0 && f.FilesizeApprox > 0 {
+			fileSizeBytes = f.FilesizeApprox
+			fileSizeApprox = true
+		}
 		vm := formatVM{
 			ID:                 f.FormatID,
 			Ext:                f.Ext,
@@ -351,6 +360,8 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 			FPS:                formatFPS(f.FPS),
 			Channels:           formatChannels(f.AudioChannels),
 			FileSize:           formatFileSize(f.Filesize, f.FilesizeApprox),
+			FileSizeBytes:      fileSizeBytes,
+			FileSizeApprox:     fileSizeApprox,
 			TBR:                formatRateK(f.TBR),
 			Protocol:           f.Protocol,
 			VCodec:             emptyIfNone(f.VCodec),
@@ -374,7 +385,8 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 	// Compute best selections for convenience in UI
 	bestAudio, bestVideo := computeBestIDs(sorted)
 	metadata := buildMediaMetadata(result, url, sorted)
-	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo, Metadata: metadata}
+	outputOptions := buildOutputCatalog(sorted, metadata.DurationSeconds)
+	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo, Metadata: metadata, OutputOptions: outputOptions}
 	t := s.templates["home"]
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, "formats_tbody", data); err != nil {
@@ -768,6 +780,18 @@ func videoContainerArgs(container string) []string {
 	return []string{"--merge-output-format", container, "--remux-video", container}
 }
 
+func outputProcessingArgs(container string) []string {
+	container = strings.ToLower(container)
+	if isAudioOutputContainer(container) {
+		args := []string{"-x", "--audio-format", container}
+		if container == "mp3" {
+			args = append(args, "--audio-quality", "192K")
+		}
+		return args
+	}
+	return videoContainerArgs(container)
+}
+
 // --- Download API ---
 
 // handleDownload downloads and optionally combines formats via yt-dlp and streams the file as attachment.
@@ -790,27 +814,13 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "url requerida", http.StatusBadRequest)
 		return
 	}
-	formatID := strings.TrimSpace(r.Form.Get("format_id"))
-	videoID := strings.TrimSpace(r.Form.Get("video_id"))
-	audioID := strings.TrimSpace(r.Form.Get("audio_id"))
-	container := strings.TrimSpace(r.Form.Get("container"))
-	if container == "" {
-		container = "mp4"
-	}
-
-	// Build selection argument for yt-dlp
-	var sel string
-	switch {
-	case formatID != "":
-		sel = formatID
-	case videoID != "" && audioID != "":
-		sel = videoID + "+" + audioID
-	case videoID != "":
-		sel = videoID
-	default:
-		http.Error(w, "selección requerida", http.StatusBadRequest)
+	selection, err := resolveMediaSelection(r.Form)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	sel := selection.formatSelector()
+	container := selection.Container
 
 	tmpDir, err := os.MkdirTemp("", "mediaflow-*")
 	if err != nil {
@@ -827,16 +837,8 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	// Long timeout for large downloads and audio conversions.
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
-	var args []string
-	if strings.EqualFold(container, "mp3") {
-		// Audio-only: extract and convert to mp3
-		outPath = strings.TrimSuffix(outPath, "."+container) + ".mp3"
-		args = []string{"-f", sel, "-x", "--audio-format", "mp3", "-o", outPath, url}
-	} else {
-		// Merge/remux only: preserve source codecs and avoid an expensive full transcode.
-		args = append([]string{"-f", sel}, videoContainerArgs(container)...)
-		args = append(args, "-o", outPath, url)
-	}
+	args := append([]string{"-f", sel}, outputProcessingArgs(container)...)
+	args = append(args, "-o", outPath, url)
 	log.Printf("/api/download yt-dlp %v", args)
 	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 	// Stream stderr to logs if available (non-fatal if pipe fails)
@@ -881,26 +883,13 @@ func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "url requerida", http.StatusBadRequest)
 		return
 	}
-	formatID := strings.TrimSpace(r.Form.Get("format_id"))
-	videoID := strings.TrimSpace(r.Form.Get("video_id"))
-	audioID := strings.TrimSpace(r.Form.Get("audio_id"))
-	container := strings.TrimSpace(r.Form.Get("container"))
-	if container == "" {
-		container = "mp4"
-	}
-
-	var sel string
-	switch {
-	case formatID != "":
-		sel = formatID
-	case videoID != "" && audioID != "":
-		sel = videoID + "+" + audioID
-	case videoID != "":
-		sel = videoID
-	default:
-		http.Error(w, "selección requerida", http.StatusBadRequest)
+	selection, err := resolveMediaSelection(r.Form)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	sel := selection.formatSelector()
+	container := selection.Container
 
 	// Prepare output under staging so we can serve it later by id
 	root := stagingRoot()
@@ -936,29 +925,16 @@ func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
-		var args []string
-		if strings.EqualFold(strings.TrimPrefix(filepath.Ext(dest), "."), "mp3") {
-			args = []string{
-				"--newline", "--quiet", "--no-warnings", "--progress",
-				"--progress-delta", "0.5",
-				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
-				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
-				"-f", selection,
-				"-x", "--audio-format", "mp3",
-				"-o", dest,
-				url,
-			}
-		} else {
-			args = []string{
-				"--newline", "--quiet", "--no-warnings", "--progress",
-				"--progress-delta", "0.5",
-				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
-				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
-				"-f", selection,
-			}
-			args = append(args, videoContainerArgs(filepath.Ext(dest)[1:])...)
-			args = append(args, "-o", dest, url)
+		args := []string{
+			"--newline", "--quiet", "--no-warnings", "--progress",
+			"--progress-delta", "0.5",
+			"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
+			"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
+			"-f", selection,
 		}
+		container := strings.TrimPrefix(filepath.Ext(dest), ".")
+		args = append(args, outputProcessingArgs(container)...)
+		args = append(args, "-o", dest, url)
 		log.Printf("/api/download/start job=%s selection=%q yt-dlp %q", jobID, selection, args)
 		cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 		stdout, _ := cmd.StdoutPipe()
@@ -1081,26 +1057,13 @@ func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "url requerida", http.StatusBadRequest)
 		return
 	}
-	formatID := strings.TrimSpace(r.Form.Get("format_id"))
-	videoID := strings.TrimSpace(r.Form.Get("video_id"))
-	audioID := strings.TrimSpace(r.Form.Get("audio_id"))
-	container := strings.TrimSpace(r.Form.Get("container"))
-	if container == "" {
-		container = "mp4"
-	}
-
-	var sel string
-	switch {
-	case formatID != "":
-		sel = formatID
-	case videoID != "" && audioID != "":
-		sel = videoID + "+" + audioID
-	case videoID != "":
-		sel = videoID
-	default:
-		http.Error(w, "selección requerida", http.StatusBadRequest)
+	selection, err := resolveMediaSelection(r.Form)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	sel := selection.formatSelector()
+	container := selection.Container
 
 	root := stagingRoot()
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -1115,14 +1078,8 @@ func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
-	var args []string
-	if strings.EqualFold(container, "mp3") {
-		outPath = strings.TrimSuffix(outPath, "."+container) + ".mp3"
-		args = []string{"-f", sel, "-x", "--audio-format", "mp3", "-o", outPath, url}
-	} else {
-		args = append([]string{"-f", sel}, videoContainerArgs(container)...)
-		args = append(args, "-o", outPath, url)
-	}
+	args := append([]string{"-f", sel}, outputProcessingArgs(container)...)
+	args = append(args, "-o", outPath, url)
 	log.Printf("/api/stage yt-dlp %v", args)
 	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 	if stderr, err := cmd.StderrPipe(); err == nil {
@@ -1193,26 +1150,13 @@ func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "url requerida", http.StatusBadRequest)
 		return
 	}
-	formatID := strings.TrimSpace(r.Form.Get("format_id"))
-	videoID := strings.TrimSpace(r.Form.Get("video_id"))
-	audioID := strings.TrimSpace(r.Form.Get("audio_id"))
-	container := strings.TrimSpace(r.Form.Get("container"))
-	if container == "" {
-		container = "mp4"
-	}
-
-	var sel string
-	switch {
-	case formatID != "":
-		sel = formatID
-	case videoID != "" && audioID != "":
-		sel = videoID + "+" + audioID
-	case videoID != "":
-		sel = videoID
-	default:
-		http.Error(w, "selección requerida", http.StatusBadRequest)
+	selection, err := resolveMediaSelection(r.Form)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	sel := selection.formatSelector()
+	container := selection.Container
 
 	// Prepare paths
 	root := stagingRoot()
@@ -1250,29 +1194,16 @@ func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		// Build yt-dlp with progress JSON lines
 		// Use human-friendly strings; percent will be like "10.3%" which we parse.
-		var args []string
-		if strings.EqualFold(strings.TrimPrefix(filepath.Ext(dest), "."), "mp3") {
-			args = []string{
-				"--newline", "--quiet", "--no-warnings", "--progress",
-				"--progress-delta", "0.5",
-				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
-				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
-				"-f", selection,
-				"-x", "--audio-format", "mp3",
-				"-o", dest,
-				url,
-			}
-		} else {
-			args = []string{
-				"--newline", "--quiet", "--no-warnings", "--progress",
-				"--progress-delta", "0.5",
-				"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
-				"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
-				"-f", selection,
-			}
-			args = append(args, videoContainerArgs(filepath.Ext(dest)[1:])...)
-			args = append(args, "-o", dest, url)
+		args := []string{
+			"--newline", "--quiet", "--no-warnings", "--progress",
+			"--progress-delta", "0.5",
+			"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
+			"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
+			"-f", selection,
 		}
+		container := strings.TrimPrefix(filepath.Ext(dest), ".")
+		args = append(args, outputProcessingArgs(container)...)
+		args = append(args, "-o", dest, url)
 		log.Printf("/api/stage/start job=%s selection=%q yt-dlp %q", jobID, selection, args)
 		cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 		stdout, _ := cmd.StdoutPipe()
@@ -1486,6 +1417,8 @@ func contentTypeFor(container string) string {
 	case "flac":
 		return "audio/flac"
 	case "ogg", "oga":
+		return "audio/ogg"
+	case "opus":
 		return "audio/ogg"
 	default:
 		return "application/octet-stream"
