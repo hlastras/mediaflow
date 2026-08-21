@@ -684,8 +684,8 @@
     const waveHandleEnd = $('#waveformHandleEnd');
     const startInput = $('#startTime');
     const endInput = $('#endTime');
-    let selectionStart = 0;
-    let selectionEnd = 0;
+    let selectionStart = null;
+    let selectionEnd = null;
     let duration = 0;
     let rangeStop = null;
     let raf = 0;
@@ -724,38 +724,58 @@
 
     function updateSelectionUI() {
       if (!duration) return;
-      selectionStart = clamp(selectionStart, 0, duration);
-      selectionEnd = clamp(selectionEnd, selectionStart, duration);
-      const left = (selectionStart / duration) * 100;
-      const right = 100 - (selectionEnd / duration) * 100;
-      segment.style.left = `${left}%`;
-      segment.style.right = `${right}%`;
-      handleStart.style.left = `${left}%`;
-      handleEnd.style.right = `${right}%`;
-      startInput.value = secondsToTimecode(selectionStart);
-      endInput.value = secondsToTimecode(selectionEnd);
-      $('#cutSummary').textContent = selectionStart <= 0.001 && Math.abs(selectionEnd - duration) <= 0.001
-        ? `Corte: medio completo · ${humanDuration(duration)}`
-        : `Corte: ${secondsToTimecode(selectionStart)} → ${secondsToTimecode(selectionEnd)} · ${humanDuration(selectionEnd - selectionStart)}`;
+      const startSet = Number.isFinite(selectionStart);
+      const endSet = Number.isFinite(selectionEnd);
+      if (startSet) selectionStart = clamp(selectionStart, 0, duration);
+      if (endSet) selectionEnd = clamp(selectionEnd, 0, duration);
+      if (startSet && endSet && selectionEnd < selectionStart) selectionEnd = selectionStart;
+
+      const hasSelection = startSet && endSet;
+      const left = startSet ? (selectionStart / duration) * 100 : 0;
+      const right = endSet ? 100 - (selectionEnd / duration) * 100 : 0;
+      segment.style.display = hasSelection ? 'block' : 'none';
+      if (hasSelection) {
+        segment.style.left = `${left}%`;
+        segment.style.right = `${right}%`;
+      }
+      handleStart.style.display = startSet ? 'block' : 'none';
+      handleEnd.style.display = endSet ? 'block' : 'none';
+      if (startSet) handleStart.style.left = `${left}%`;
+      if (endSet) handleEnd.style.left = `${100 - right}%`;
+      startInput.value = startSet ? secondsToTimecode(selectionStart) : '—';
+      endInput.value = endSet ? secondsToTimecode(selectionEnd) : '—';
+
+      const summary = $('#cutSummary');
+      if (!startSet && !endSet) {
+        summary.textContent = 'Sin rango de corte seleccionado';
+      } else if (!endSet) {
+        summary.textContent = `Inicio: ${secondsToTimecode(selectionStart)} · selecciona el final`;
+      } else if (!startSet) {
+        summary.textContent = `Fin: ${secondsToTimecode(selectionEnd)} · selecciona el inicio`;
+      } else if (selectionStart <= 0.001 && Math.abs(selectionEnd - duration) <= 0.001) {
+        summary.textContent = `Corte: medio completo · ${humanDuration(duration)}`;
+      } else {
+        summary.textContent = `Corte: ${secondsToTimecode(selectionStart)} → ${secondsToTimecode(selectionEnd)} · ${humanDuration(selectionEnd - selectionStart)}`;
+      }
 
       if (waveCanvas && waveform) {
         const width = waveCanvas.clientWidth;
-        const startX = waveform.timeToX(selectionStart);
-        const endX = waveform.timeToX(selectionEnd);
-        const startVisible = startX >= -1 && startX <= width + 1;
-        const endVisible = endX >= -1 && endX <= width + 1;
+        const startX = startSet ? waveform.timeToX(selectionStart) : NaN;
+        const endX = endSet ? waveform.timeToX(selectionEnd) : NaN;
+        const startVisible = Number.isFinite(startX) && startX >= -1 && startX <= width + 1;
+        const endVisible = Number.isFinite(endX) && endX >= -1 && endX <= width + 1;
         waveHandleStart.style.display = startVisible ? 'block' : 'none';
         waveHandleEnd.style.display = endVisible ? 'block' : 'none';
-        waveHandleStart.style.left = `${(startX / width) * 100}%`;
-        waveHandleEnd.style.right = `${100 - (endX / width) * 100}%`;
+        if (startVisible) waveHandleStart.style.left = `${startX}px`;
+        if (endVisible) waveHandleEnd.style.left = `${endX}px`;
         waveform.draw();
       }
     }
 
     function setSelection(start, end, markDirty = true) {
-      if (Number.isFinite(start)) selectionStart = start;
-      if (Number.isFinite(end)) selectionEnd = end;
-      if (selectionEnd < selectionStart) {
+      if (start !== undefined) selectionStart = Number.isFinite(start) ? start : null;
+      if (end !== undefined) selectionEnd = Number.isFinite(end) ? end : null;
+      if (Number.isFinite(selectionStart) && Number.isFinite(selectionEnd) && selectionEnd < selectionStart) {
         if (start !== undefined && end === undefined) selectionStart = selectionEnd;
         else selectionEnd = selectionStart;
       }
@@ -788,8 +808,11 @@
           const rect = surface.getBoundingClientRect();
           const x = clamp(moveEvent.clientX - rect.left, 0, rect.width);
           const time = timeFromX ? timeFromX(x) : (x / rect.width) * duration;
-          if (which === 'start') setSelection(Math.min(time, selectionEnd), undefined);
-          else setSelection(undefined, Math.max(time, selectionStart));
+          if (which === 'start') {
+            setSelection(Number.isFinite(selectionEnd) ? Math.min(time, selectionEnd) : time, undefined);
+          } else {
+            setSelection(undefined, Number.isFinite(selectionStart) ? Math.max(time, selectionStart) : time);
+          }
         };
         const stop = () => {
           handle.classList.remove('dragging');
@@ -814,11 +837,10 @@
       function colors() {
         const styles = getComputedStyle(document.documentElement);
         return {
-          idle: styles.getPropertyValue('--wave-idle').trim() || '#43505c',
-          selected: styles.getPropertyValue('--wave-selected').trim() || '#ffb020',
-          region: styles.getPropertyValue('--timeline-region').trim() || 'rgba(255,92,92,.24)',
-          handle: styles.getPropertyValue('--timeline-handle').trim() || '#ff5c5c',
+          wave: styles.getPropertyValue('--wave-selected').trim() || '#ffb020',
+          region: styles.getPropertyValue('--wave-region').trim() || styles.getPropertyValue('--timeline-region').trim() || 'rgba(96,165,250,.15)',
           grid: styles.getPropertyValue('--border-default').trim() || '#2e3842',
+          background: styles.getPropertyValue('--bg-inset').trim() || '#0b0e11',
         };
       }
 
@@ -852,24 +874,6 @@
         return viewportStart + clamp(x / waveCanvas.clientWidth, 0, 1) * span;
       }
 
-      function peakAt(buffer, from, to) {
-        if (!buffer) {
-          const seed = Math.abs(Math.sin(from * 17.3) * .6 + Math.sin(from * 4.9) * .3 + Math.cos(to * 2.1) * .1);
-          return Math.max(.05, seed);
-        }
-        const left = buffer.getChannelData(0);
-        const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
-        const start = clamp(Math.floor(from * buffer.sampleRate), 0, left.length - 1);
-        const end = clamp(Math.ceil(to * buffer.sampleRate), start + 1, left.length);
-        const step = Math.max(1, Math.floor((end - start) / 80));
-        let peak = 0;
-        for (let index = start; index < end; index += step) {
-          const sample = right ? (Math.abs(left[index]) + Math.abs(right[index])) / 2 : Math.abs(left[index]);
-          if (sample > peak) peak = sample;
-        }
-        return peak;
-      }
-
       async function draw() {
         const buffer = decoded || await decode();
         const dpr = Math.max(1, window.devicePixelRatio || 1);
@@ -882,34 +886,46 @@
         const context = waveCanvas.getContext('2d');
         context.setTransform(dpr, 0, 0, dpr, 0, 0);
         context.clearRect(0, 0, width, height);
-        context.fillStyle = '#080b0e';
-        context.fillRect(0, 0, width, height);
         const palette = colors();
-        const selectionLeft = clamp(timeToX(selectionStart), 0, width);
-        const selectionRight = clamp(timeToX(selectionEnd), 0, width);
-        if (selectionRight > selectionLeft) {
-          context.fillStyle = palette.region;
-          context.fillRect(selectionLeft, 0, selectionRight - selectionLeft, height);
-        }
+        context.fillStyle = palette.background;
+        context.fillRect(0, 0, width, height);
+
         context.fillStyle = palette.grid;
         context.fillRect(0, Math.floor(height / 2), width, 1);
-        const barWidth = 2;
-        const gap = 2;
-        const visibleDuration = viewportEnd - viewportStart || duration || 1;
-        const bars = Math.ceil(width / (barWidth + gap));
-        for (let index = 0; index < bars; index += 1) {
-          const x = index * (barWidth + gap);
-          const start = viewportStart + (index / bars) * visibleDuration;
-          const end = viewportStart + ((index + 1) / bars) * visibleDuration;
-          const peak = peakAt(buffer, start, end);
-          const barHeight = Math.max(4, peak * height * .82);
-          const middle = (start + end) / 2;
-          context.fillStyle = middle >= selectionStart && middle <= selectionEnd ? palette.selected : palette.idle;
-          context.fillRect(x, (height - barHeight) / 2, barWidth, barHeight);
+        if (buffer) {
+          const leftChannel = buffer.getChannelData(0);
+          const rightChannel = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+          const audioDuration = buffer.duration || duration || 1;
+          const viewportStartSample = clamp(Math.floor((viewportStart / audioDuration) * leftChannel.length), 0, leftChannel.length - 1);
+          const viewportEndSample = clamp(Math.ceil((viewportEnd / audioDuration) * leftChannel.length), viewportStartSample + 1, leftChannel.length);
+          const viewportSamples = Math.max(1, viewportEndSample - viewportStartSample);
+          const amplitude = height / 2 * .95;
+
+          context.fillStyle = palette.wave;
+          for (let x = 0; x < width; x += 1) {
+            const sampleStart = viewportStartSample + Math.floor((x / width) * viewportSamples);
+            const sampleEnd = Math.min(leftChannel.length, viewportStartSample + Math.floor(((x + 1) / width) * viewportSamples));
+            let minimum = 1;
+            let maximum = -1;
+            for (let index = sampleStart; index < Math.max(sampleStart + 1, sampleEnd); index += 1) {
+              const left = leftChannel[index] || 0;
+              const sample = rightChannel ? (left + (rightChannel[index] || 0)) / 2 : left;
+              if (sample < minimum) minimum = sample;
+              if (sample > maximum) maximum = sample;
+            }
+            const barHeight = Math.max(1, (maximum - minimum) * amplitude);
+            const centerOffset = -((maximum + minimum) / 2) * amplitude;
+            context.fillRect(x, height / 2 + centerOffset - barHeight / 2, 1, barHeight);
+          }
         }
-        context.fillStyle = palette.handle;
-        if (selectionStart >= viewportStart && selectionStart <= viewportEnd) context.fillRect(selectionLeft - 1, 0, 2, height);
-        if (selectionEnd >= viewportStart && selectionEnd <= viewportEnd) context.fillRect(selectionRight - 1, 0, 2, height);
+
+        const hasSelection = Number.isFinite(selectionStart) && Number.isFinite(selectionEnd) && selectionEnd > selectionStart;
+        if (hasSelection) {
+          const selectionLeft = clamp(timeToX(selectionStart), 0, width);
+          const selectionRight = clamp(timeToX(selectionEnd), 0, width);
+          context.fillStyle = palette.region;
+          if (selectionRight > selectionLeft) context.fillRect(selectionLeft, 0, selectionRight - selectionLeft, height);
+        }
       }
 
       function zoomAt(x, factor) {
@@ -1007,8 +1023,14 @@
       }
     });
 
-    $('#markStartBtn').addEventListener('click', () => setSelection(Math.min(player.currentTime, selectionEnd), undefined));
-    $('#markEndBtn').addEventListener('click', () => setSelection(undefined, Math.max(player.currentTime, selectionStart)));
+    $('#markStartBtn').addEventListener('click', () => {
+      const start = Number.isFinite(selectionEnd) ? Math.min(player.currentTime, selectionEnd) : player.currentTime;
+      setSelection(start, undefined);
+    });
+    $('#markEndBtn').addEventListener('click', () => {
+      const end = Number.isFinite(selectionStart) ? Math.max(player.currentTime, selectionStart) : player.currentTime;
+      setSelection(undefined, end);
+    });
     $('#startAtZeroBtn').addEventListener('click', () => setSelection(0, undefined));
     $('#endAtEndBtn').addEventListener('click', () => setSelection(undefined, duration));
     $('#playSegmentBtn').addEventListener('click', () => playRange(selectionStart, selectionEnd));
@@ -1016,9 +1038,15 @@
     $('#playEndBtn').addEventListener('click', () => playRange(Math.max(selectionStart, selectionEnd - 3), selectionEnd));
 
     function syncInputs() {
-      const start = parseTimecode(startInput.value);
-      const end = parseTimecode(endInput.value);
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+      const parseOptionalTimecode = (value) => {
+        const text = String(value || '').trim();
+        if (!text || text === '-' || text === '—') return null;
+        return parseTimecode(text);
+      };
+      const start = parseOptionalTimecode(startInput.value);
+      const end = parseOptionalTimecode(endInput.value);
+      if ((start !== null && !Number.isFinite(start)) || (end !== null && !Number.isFinite(end)) ||
+          (Number.isFinite(start) && Number.isFinite(end) && end < start)) {
         showToast('Usa un rango válido con formato HH:MM:SS.mmm.', 'error');
         updateSelectionUI();
         return;
@@ -1094,8 +1122,8 @@
 
     player.addEventListener('loadedmetadata', () => {
       duration = Number.isFinite(player.duration) ? player.duration : 0;
-      selectionStart = 0;
-      selectionEnd = duration;
+      selectionStart = null;
+      selectionEnd = null;
       $('#workspaceDuration').textContent = secondsToClock(duration, true);
       $('#totalTime').textContent = secondsToClock(duration);
       $('#waveRangeStart') && ($('#waveRangeStart').textContent = secondsToClock(0, true));

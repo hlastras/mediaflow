@@ -21,9 +21,10 @@
   --info: #6fb3ff;
   --wave-idle: #43505c;
   --wave-selected: #ffb020;
+  --wave-region: rgba(96, 165, 250, 0.15);
   --timeline-track: #2e3842;
-  --timeline-region: rgba(255, 92, 92, 0.24);
-  --timeline-handle: #ff5c5c;
+  --timeline-region: rgba(96, 165, 250, 0.28);
+  --timeline-handle: #60a5fa;
   --timeline-playhead: #f2f5f7;
   --overlay: rgba(0, 0, 0, 0.55);
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.22);
@@ -54,9 +55,10 @@
   --info: #2273cc;
   --wave-idle: #8b99a5;
   --wave-selected: #e89b00;
+  --wave-region: rgba(37, 99, 235, 0.12);
   --timeline-track: #d9e0e6;
-  --timeline-region: rgba(217, 54, 54, 0.16);
-  --timeline-handle: #d93636;
+  --timeline-region: rgba(37, 99, 235, 0.24);
+  --timeline-handle: #2563eb;
   --timeline-playhead: #151e26;
   --overlay: rgba(21, 30, 38, 0.4);
   --shadow-card: 0 1px 3px rgba(21, 30, 38, 0.08);

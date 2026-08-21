@@ -51,10 +51,10 @@
           <svg id="ppIcon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
         </button>
         <div class="timeline" id="timeline" role="slider" aria-label="Posición y rango de corte" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
-          <div class="tl-selection" id="segment"></div>
+          <div class="tl-selection" id="segment" style="display:none"></div>
           <div class="tl-progress" id="tlProgress"></div>
-          <div class="timeline-handle start" id="handleStart"><span></span></div>
-          <div class="timeline-handle end" id="handleEnd"><span></span></div>
+          <div class="timeline-handle start" id="handleStart" style="display:none"><span></span></div>
+          <div class="timeline-handle end" id="handleEnd" style="display:none"><span></span></div>
           <div class="timeline-playhead" id="timelinePlayhead"></div>
         </div>
         <span class="transport-time mono"><span id="currentTime">00:00</span><span aria-hidden="true">/</span><span id="totalTime">00:00</span></span>
@@ -68,7 +68,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16M10 12h8M14 8l-4 4 4 4" /></svg>
               Corte inicial
             </button>
-            <input class="timecode-input mono" id="startTime" value="00:00:00.000" inputmode="decimal" spellcheck="false" />
+            <input class="timecode-input mono" id="startTime" value="—" inputmode="decimal" spellcheck="false" />
             <button class="btn ghost quick-edge" id="startAtZeroBtn" type="button" title="Fijar en el inicio del medio">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14M19 6l-8 6 8 6V6z" /></svg> Inicio
             </button>
@@ -99,7 +99,7 @@
             <button class="btn ghost quick-edge" id="endAtEndBtn" type="button" title="Fijar en el final del medio">
               Fin <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14M5 6l8 6-8 6V6z" /></svg>
             </button>
-            <input class="timecode-input mono" id="endTime" value="00:00:00.000" inputmode="decimal" spellcheck="false" />
+            <input class="timecode-input mono" id="endTime" value="—" inputmode="decimal" spellcheck="false" />
             <button class="btn secondary mark-btn" id="markEndBtn" type="button" title="Establecer el final en la posición actual">
               Corte final
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 4v16M14 12H6M10 8l4 4-4 4" /></svg>
