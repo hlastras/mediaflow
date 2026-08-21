@@ -27,6 +27,8 @@ type Server struct {
 	templates map[string]*template.Template
 	staticFS  http.Handler
 	jobs      *jobStore
+	media     *localMediaStore
+	probeFile func(context.Context, string, string) (uploadedMediaProbe, error)
 }
 
 func NewServer() *Server {
@@ -41,6 +43,8 @@ func NewServer() *Server {
 
 	// Jobs store
 	s.jobs = newJobStore()
+	s.media = newLocalMediaStore(stagingRoot())
+	s.probeFile = probeUploadedMedia
 
 	s.routes()
 	return s
@@ -67,9 +71,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type pageData struct {
-	Title    string
-	MediaURL string
-	IsAudio  bool
+	Title            string
+	MediaURL         string
+	IsAudio          bool
+	LocalMedia       *localMedia
+	MediaSize        string
+	AvailableOutputs string
 }
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
@@ -91,15 +98,30 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 	t := s.templates["trim"]
-	mediaFile := filepath.Base(strings.TrimSpace(r.URL.Query().Get("media")))
+	mediaRef := strings.TrimSpace(r.URL.Query().Get("media"))
 	mediaURL := ""
 	isAudio := false
-	if mediaFile != "" {
+	var uploaded *localMedia
+	if validLocalMediaID(mediaRef) {
+		media, err := s.media.load(mediaRef)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		uploaded = &media
+		mediaURL = media.mediaURL()
+		isAudio = media.MediaType == "audio"
+	} else if mediaFile := filepath.Base(mediaRef); mediaFile != "" && mediaFile == mediaRef {
+		// Temporary compatibility path for staged remote media and old links.
 		mediaURL = "/media/" + mediaFile
 		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(mediaFile), "."))
 		isAudio = isAudioExt(ext)
 	}
-	data := pageData{Title: "MediaFlow – Cortar", MediaURL: mediaURL, IsAudio: isAudio}
+	data := pageData{Title: "MediaFlow – Cortar", MediaURL: mediaURL, IsAudio: isAudio, LocalMedia: uploaded}
+	if uploaded != nil {
+		data.MediaSize = uploaded.sizeLabel()
+		data.AvailableOutputs = uploaded.availableOutputsValue()
+	}
 	tmpl := "base"
 	if isHTMX(r) {
 		tmpl = "content"
@@ -1293,34 +1315,48 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleMedia serves staged media inline for playback.
-// URL format: /media/{file}
+// URL format: /media/{mediaId}; physical filenames remain temporarily
+// supported for staged remote media and old links.
 func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	p := strings.TrimPrefix(r.URL.Path, "/media/")
-	if p == "" || strings.Contains(p, "..") || strings.ContainsAny(p, "/\\") {
+	ref := strings.TrimPrefix(r.URL.Path, "/media/")
+	if ref == "" || strings.Contains(ref, "..") || strings.ContainsAny(ref, "/\\") {
 		http.NotFound(w, r)
 		return
 	}
-	full := filepath.Join(stagingRoot(), p)
+	fileName := ref
+	contentType := ""
+	if validLocalMediaID(ref) {
+		media, err := s.media.load(ref)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		fileName = media.StoredFile
+		contentType = media.MIMEType
+	}
+	full := filepath.Join(s.media.root, filepath.Base(fileName))
 	f, err := os.Open(full)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
-	ct := contentTypeFor(strings.TrimPrefix(filepath.Ext(full), "."))
-	w.Header().Set("Content-Type", ct)
+	if contentType == "" {
+		contentType = contentTypeFor(strings.TrimPrefix(filepath.Ext(full), "."))
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", "inline")
-	http.ServeContent(w, r, p, time.Now(), f)
+	http.ServeContent(w, r, fileName, time.Now(), f)
 }
 
 // --- Upload API ---
-// handleUpload receives a multipart/form-data file field named "file",
-// stores it under stagingRoot preserving extension, and returns JSON with the media URL.
-// Responds: {"id":"<id>", "url":"/media/<file>", "file":"<file>"}
+// handleUpload receives a multipart/form-data file field named "file", stores
+// it under stagingRoot and persists an ffprobe-validated manifest. The response
+// exposes an opaque media ID, original identity and supported export formats.
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1331,6 +1367,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad multipart", http.StatusBadRequest)
 		return
 	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, "file requerido", http.StatusBadRequest)
@@ -1339,23 +1378,33 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	// Prepare staging path
-	root := stagingRoot()
+	root := s.media.root
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		log.Printf("staging mkdir error: %v", err)
 		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
 		return
 	}
 
-	// Sanitize filename and preserve extension
+	// Sanitize filename and reject unknown extensions before writing staging.
 	orig := filepath.Base(strings.TrimSpace(header.Filename))
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(orig), "."))
-	if ext == "" {
-		// Fallback to mp4 if unknown
-		ext = "mp4"
+	if orig == "" || orig == "." {
+		http.Error(w, "nombre de archivo inválido", http.StatusBadRequest)
+		return
 	}
-	id := newID()
-	fileName := "mediaflow-" + id + "." + ext
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(orig), "."))
+	if !supportedUploadExtension(ext) {
+		http.Error(w, "formato de archivo no compatible", http.StatusBadRequest)
+		return
+	}
+	mediaID := "media_" + newID()
+	fileName := "mediaflow-" + strings.TrimPrefix(mediaID, "media_") + "." + ext
 	outPath := filepath.Join(root, fileName)
+	keepFile := false
+	defer func() {
+		if !keepFile {
+			os.Remove(outPath)
+		}
+	}()
 
 	out, err := os.Create(outPath)
 	if err != nil {
@@ -1363,16 +1412,56 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no se pudo almacenar archivo", http.StatusInternalServerError)
 		return
 	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, file); err != nil {
+	written, err := io.Copy(out, file)
+	if err != nil {
+		out.Close()
 		log.Printf("upload write error: %v", err)
 		http.Error(w, "error guardando archivo", http.StatusInternalServerError)
 		return
 	}
+	if err := out.Close(); err != nil {
+		log.Printf("upload close error: %v", err)
+		http.Error(w, "error guardando archivo", http.StatusInternalServerError)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	probe, err := s.probeFile(ctx, outPath, ext)
+	if err != nil {
+		log.Printf("upload probe error file=%q: %v", orig, err)
+		http.Error(w, "el archivo no contiene audio o vídeo compatible", http.StatusBadRequest)
+		return
+	}
+	if probe.SizeBytes <= 0 {
+		probe.SizeBytes = written
+	}
+	media := localMedia{
+		MediaID:          mediaID,
+		OriginalName:     orig,
+		StoredFile:       fileName,
+		SizeBytes:        probe.SizeBytes,
+		DurationSeconds:  probe.DurationSeconds,
+		MediaType:        probe.MediaType,
+		Container:        probe.Container,
+		MIMEType:         probe.MIMEType,
+		Width:            probe.Width,
+		Height:           probe.Height,
+		VideoCodec:       probe.VideoCodec,
+		AudioCodec:       probe.AudioCodec,
+		AvailableOutputs: probe.AvailableOutputs,
+	}
+	if err := s.media.save(media); err != nil {
+		log.Printf("upload manifest error: %v", err)
+		http.Error(w, "no se pudo registrar el archivo", http.StatusInternalServerError)
+		return
+	}
+	keepFile = true
 
 	w.Header().Set("Content-Type", "application/json")
-	io.WriteString(w, fmt.Sprintf(`{"id":"%s","url":"/media/%s","file":"%s"}`, id, fileName, fileName))
+	if err := json.NewEncoder(w).Encode(newUploadResponse(media)); err != nil {
+		log.Printf("upload response error: %v", err)
+	}
 }
 
 func stagingRoot() string {
@@ -1445,8 +1534,11 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	mediaFile := filepath.Base(strings.TrimSpace(r.Form.Get("media")))
-	if mediaFile == "" {
+	mediaRef := strings.TrimSpace(r.Form.Get("media_id"))
+	if mediaRef == "" {
+		mediaRef = strings.TrimSpace(r.Form.Get("media"))
+	}
+	if mediaRef == "" || filepath.Base(mediaRef) != mediaRef {
 		http.Error(w, "media requerido", http.StatusBadRequest)
 		return
 	}
@@ -1462,12 +1554,44 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rango inválido", http.StatusBadRequest)
 		return
 	}
-	container := strings.TrimSpace(r.Form.Get("container"))
-	if container == "" {
-		container = "mp4"
+	requestedOutput := strings.ToLower(strings.TrimSpace(r.Form.Get("output")))
+	if requestedOutput == "" {
+		requestedOutput = strings.ToLower(strings.TrimSpace(r.Form.Get("container")))
 	}
-
-	inPath := filepath.Join(stagingRoot(), mediaFile)
+	container := requestedOutput
+	inPath := ""
+	inputIsAudio := false
+	if validLocalMediaID(mediaRef) {
+		media, err := s.media.load(mediaRef)
+		if err != nil {
+			http.Error(w, "media no encontrado", http.StatusNotFound)
+			return
+		}
+		if requestedOutput == "" {
+			requestedOutput = "original"
+		}
+		if !media.supportsOutput(requestedOutput) {
+			http.Error(w, "formato de salida no disponible", http.StatusBadRequest)
+			return
+		}
+		container = requestedOutput
+		if container == "original" {
+			container = media.Container
+		}
+		inPath = s.media.storedPath(media)
+		inputIsAudio = media.MediaType == "audio"
+	} else {
+		// Temporary compatibility path for staged remote media and old links.
+		if requestedOutput == "" {
+			container = "mp4"
+		}
+		inPath = filepath.Join(stagingRoot(), mediaRef)
+		inputIsAudio = isAudioExt(strings.TrimPrefix(filepath.Ext(mediaRef), "."))
+	}
+	if !allowedTrimContainer(container) {
+		http.Error(w, "formato de salida no compatible", http.StatusBadRequest)
+		return
+	}
 	if _, err := os.Stat(inPath); err != nil {
 		http.Error(w, "media no encontrado", http.StatusNotFound)
 		return
@@ -1490,7 +1614,8 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
 	var args []string
-	if strings.EqualFold(container, "mp3") {
+	switch strings.ToLower(container) {
+	case "mp3":
 		args = []string{
 			"-hide_banner", "-y",
 			"-ss", fmt.Sprintf("%.3f", startSec),
@@ -1501,7 +1626,29 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 			"-b:a", "192k",
 			outPath,
 		}
-	} else {
+	case "m4a":
+		args = []string{
+			"-hide_banner", "-y",
+			"-ss", fmt.Sprintf("%.3f", startSec),
+			"-i", inPath,
+			"-t", fmt.Sprintf("%.3f", length),
+			"-vn",
+			"-acodec", "aac",
+			"-b:a", "128k",
+			outPath,
+		}
+	case "opus":
+		args = []string{
+			"-hide_banner", "-y",
+			"-ss", fmt.Sprintf("%.3f", startSec),
+			"-i", inPath,
+			"-t", fmt.Sprintf("%.3f", length),
+			"-vn",
+			"-acodec", "libopus",
+			"-b:a", "128k",
+			outPath,
+		}
+	default:
 		args = []string{
 			"-hide_banner", "-y",
 			"-ss", fmt.Sprintf("%.3f", startSec),
@@ -1509,6 +1656,17 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 			"-t", fmt.Sprintf("%.3f", length),
 			"-c", "copy",
 			outPath,
+		}
+		if inputIsAudio {
+			args = []string{
+				"-hide_banner", "-y",
+				"-ss", fmt.Sprintf("%.3f", startSec),
+				"-i", inPath,
+				"-t", fmt.Sprintf("%.3f", length),
+				"-vn",
+				"-acodec", "copy",
+				outPath,
+			}
 		}
 	}
 	log.Printf("/api/trim ffmpeg %v", args)

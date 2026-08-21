@@ -15,9 +15,9 @@ No describe cambios ya resueltos de maquetación, temas, recorte, waveform o zoo
 | Prioridad | Área | Situación actual en el frontend | Dependencia pendiente |
 |---|---|---|---|
 | Hecho | Tarjeta del medio (P2) | Muestra metadatos reales y fallback visual | Ninguna para la tarjeta; la continuidad de sesión se abordará con el proxy |
-| Hecho | Modal de descarga remota | Usa catálogo normalizado, tamaños y opciones ejecutables | El catálogo de archivos locales permanece en su tarea P1 |
+| Hecho | Modal de descarga remota | Usa catálogo normalizado, tamaños y opciones ejecutables | Ninguna para la descarga remota directa |
 | P1 | Proxy de edición | Se prepara al pulsar **Editar** y no en segundo plano | Proxy ligero, progreso, reintento y cancelación asociados a una sesión |
-| P1 | Archivo local | Solo se conserva el nombre técnico del staging | Metadatos del archivo original y catálogo real de conversiones |
+| Hecho | Archivo local | Conserva identidad, metadatos validados y salidas ejecutables | Ninguna para este flujo; el progreso del recorte continúa en su tarea P1 |
 | P1 | Recorte/exportación | La petición es síncrona y no publica fases | Trabajo asíncrono de recorte con progreso, error, reintento y descarga posterior |
 | P1 | Errores | Algunos endpoints responden texto plano | Errores JSON estables, localizables y recuperables |
 | P1 | Ciclo de vida de trabajos | **Nuevo** no puede cancelar procesos en backend | Cancelación de proxy, descarga, recorte y subtítulos |
@@ -34,8 +34,8 @@ El frontend puede utilizar actualmente:
 - `POST /api/download/start`: inicia una descarga final en segundo plano.
 - Las descargas remotas aceptan un `option_id` opaco para MP4, MP3, M4A u OPUS.
 - `GET /download/:id`: entrega una descarga finalizada.
-- `POST /api/upload`: almacena un archivo local y devuelve su ruta de staging.
-- `GET /media/:file`: sirve el medio preparado para previsualización.
+- `POST /api/upload`: valida un archivo local con `ffprobe`, persiste su manifiesto y devuelve identidad, metadatos y salidas disponibles.
+- `GET /media/:mediaId`: resuelve el manifiesto y sirve el medio preparado sin exponer su nombre físico; conserva temporalmente las rutas antiguas.
 - `POST /api/trim`: recorta y devuelve el archivo en la misma petición.
 
 La lógica frontend de reproducción, selección del corte, timecodes, waveform, zoom y controles de comprobación no depende de nuevos endpoints.
@@ -169,32 +169,19 @@ La asociación por pista permite que la opción de idioma elegida en P2 también
 - Flujo completo desde el modal hasta el estado **Tu archivo está listo**.
 - Comprobación visual en escritorio y móvil.
 
-El catálogo específico para un archivo subido no forma parte de este punto y continúa registrado en 4.4.
+El catálogo específico para un archivo subido no forma parte de este punto; se resolvió de forma independiente en 4.4.
 
 ---
 
-### 4.4. Metadatos y exportación de archivos locales
+### 4.4. Metadatos y exportación de archivos locales — Resuelto el 22/08/2026
 
 **Estado actual**
 
-`POST /api/upload` devuelve `id`, `url` y el nombre técnico del staging. El frontend no recibe:
+`POST /api/upload` inspecciona el contenido real con `ffprobe` antes de aceptarlo. Ya no confía exclusivamente en la extensión: valida el contenedor, exige al menos una pista reproducible y clasifica audio/vídeo ignorando carátulas incrustadas.
 
-- Nombre original persistido.
-- Tamaño.
-- Duración.
-- Tipo de media.
-- Contenedor y MIME validados.
-- Dimensiones del vídeo.
-- Formatos de conversión realmente soportados.
+El archivo físico y un manifiesto JSON se guardan en staging. El navegador solo recibe un `mediaId` aleatorio; P3, `/media/:mediaId` y `/api/trim` resuelven internamente ese manifiesto. Así el nombre físico deja de actuar como identidad pública.
 
-Por ello P3 puede mostrar un nombre técnico como `Medio preparado.mp4`, y el modal local muestra `Tamaño pendiente`.
-
-Marcadores actuales:
-
-- `web/templates/partials/modals.html`: `localExportCard` y `localFormatText`.
-- `web/static/js/app.js`: `uploadLocalFile()`, `friendlyMediaName()` y la rama local de `openExport()`.
-
-**Respuesta de upload necesaria**
+**Respuesta implementada**
 
 ```json
 {
@@ -212,17 +199,23 @@ Marcadores actuales:
 }
 ```
 
-**Cambio frontend cuando esté disponible**
+Los campos antiguos `id`, `url` y `file` continúan temporalmente en la respuesta para no romper clientes anteriores, pero contienen el mismo `mediaId` opaco y nunca el nombre físico.
 
-1. Navegar a P3 con `mediaId`, no con el nombre físico del staging.
-2. Mostrar el nombre original, duración y tipo desde backend.
-3. Mostrar tamaño y formato original en el modal.
-4. Activar únicamente las conversiones incluidas en `availableOutputs`.
-5. Evitar inferir audio/vídeo exclusivamente por extensión.
+**Comportamiento implementado**
 
-**Criterio de aceptación**
+1. La subida navega a P3 con `mediaId`.
+2. P3 muestra el nombre original y recibe duración, tipo, contenedor, MIME, tamaño y dimensiones desde el backend.
+3. La modal muestra el formato y tamaño originales; las conversiones incluyen un tamaño estimado.
+4. Un audio ofrece conservar el original y convertir a MP3 192 kb/s, M4A/AAC 128 kb/s u OPUS 128 kb/s, omitiendo duplicados del contenedor original.
+5. Un vídeo ofrece conservar su contenedor y códecs sin recodificación. No se anuncian conversiones de vídeo que puedan fallar o provocar una transcodificación costosa.
+6. `/api/trim` rechaza cualquier salida que no figure en el manifiesto del archivo.
 
-Un archivo local conserva su identidad durante todo el flujo y todas las conversiones ofrecidas son válidas.
+**Validación realizada**
+
+- Pruebas unitarias de clasificación, contenedor, carátulas, salidas, persistencia del manifiesto y contrato de upload.
+- Subida real de WAV y MP4, incluyendo nombre original, tamaño, duración, MIME y dimensiones.
+- Exportaciones reales WAV, MP3, M4A/AAC, OPUS y MP4 verificadas con `ffprobe`.
+- Comprobación visual de P3 y de la modal con formato, tamaños, selector e icono acordes al tipo de medio.
 
 ---
 
@@ -442,7 +435,6 @@ El nombre mostrado antes de guardar coincide con el nombre ofrecido por el naveg
 Cuando los contratos estén disponibles, buscar y eliminar o sustituir estos textos:
 
 - `El proxy ligero en segundo plano requiere soporte adicional del backend`.
-- `Tamaño pendiente`.
 - `El recorte actual no publica progreso por fases…`.
 - `Pendiente de backend` en el panel de subtítulos.
 - `No existe un endpoint para transcribir, traducir o devolver WebVTT`.

@@ -9,6 +9,7 @@
     pendingDownloadJob: null,
     lastDownloadFields: null,
     lastDownloadOutput: null,
+    localMedia: null,
     trim: null,
   };
 
@@ -172,7 +173,10 @@
       radio.addEventListener('change', updateExportKindUI);
     });
     $('#resolutionSelect')?.addEventListener('change', syncRemoteExportSummary);
-    $('#formatSelect')?.addEventListener('change', syncRemoteExportSummary);
+    $('#formatSelect')?.addEventListener('change', () => {
+      if (state.exportContext === 'remote') syncRemoteExportSummary();
+      else syncLocalExportSummary();
+    });
     $('#confirmExportBtn')?.addEventListener('click', confirmExport);
     $('#retryExportBtn')?.addEventListener('click', () => {
       if (state.exportContext === 'remote' && state.lastDownloadFields) startRemoteExport(state.lastDownloadFields, state.lastDownloadOutput);
@@ -645,23 +649,90 @@
     updateExportKindUI();
   }
 
+  function humanFileSize(bytes, approximate = false) {
+    const value = Number(bytes) || 0;
+    if (value <= 0) return 'No disponible';
+    const units = [['GiB', 1024 ** 3], ['MiB', 1024 ** 2], ['KiB', 1024]];
+    const unit = units.find(([, divisor]) => value >= divisor);
+    const label = unit ? `${(value / unit[1]).toFixed(2)}${unit[0]}` : `${Math.round(value)}B`;
+    return approximate ? `≈ ${label}` : label;
+  }
+
+  function localOutputOptions() {
+    const media = state.localMedia;
+    if (!media) return [];
+    return media.availableOutputs.map((output) => {
+      const format = output === 'original' ? media.container : output;
+      let estimatedBytes = output === 'original' ? media.sizeBytes : 0;
+      let approximate = false;
+      if (output !== 'original' && media.durationSeconds > 0) {
+        const bitrate = output === 'mp3' ? 192 : 128;
+        estimatedBytes = (bitrate * 1000 * media.durationSeconds) / 8;
+        approximate = true;
+      }
+      return {
+        id: output,
+        format,
+        estimatedBytes,
+        estimatedSize: humanFileSize(estimatedBytes, approximate),
+        original: output === 'original',
+      };
+    });
+  }
+
+  function syncLocalExportSummary() {
+    const select = $('#formatSelect');
+    const options = localOutputOptions();
+    const output = options.find((candidate) => candidate.id === select?.value) || options[0];
+    if (!output) return;
+    $('#localExportTitle').textContent = output.original ? 'Conservar formato' : `Convertir a ${output.format.toUpperCase()}`;
+    $('#localFormatText').textContent = output.original
+      ? `${output.format.toUpperCase()} · formato original`
+      : `${output.format.toUpperCase()} · conversión de audio`;
+    $('#localSizeText').textContent = output.estimatedSize;
+  }
+
+  function populateLocalExport() {
+    const media = state.localMedia;
+    const formatSelect = $('#formatSelect');
+    const resolutionLabel = $('#resolutionSelect')?.closest('label');
+    resolutionLabel?.classList.add('is-hidden');
+    formatSelect?.replaceChildren();
+    if (!media) return;
+    const icon = $('#localExportIcon');
+    if (icon) {
+      icon.innerHTML = media.mediaType === 'audio'
+        ? '<path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle>'
+        : '<path d="m22 8-6 4 6 4V8Z"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect>';
+    }
+    localOutputOptions().forEach((output) => {
+      const prefix = output.original ? `Original (${output.format.toUpperCase()})` : output.format.toUpperCase();
+      formatSelect?.add(new Option(`${prefix} · ${output.estimatedSize}`, output.id));
+    });
+    syncLocalExportSummary();
+  }
+
   function openExport(context) {
     state.exportContext = context;
     state.pendingDownloadJob = null;
     resetExportViews();
     const remote = context === 'remote';
+    const local = context === 'trim' && Boolean(state.localMedia);
     $('#remoteExportCards')?.classList.toggle('is-hidden', !remote);
     $('#localExportCard')?.classList.toggle('is-hidden', remote);
-    $('#advancedToggle')?.classList.toggle('is-hidden', !remote);
+    $('#advancedToggle')?.classList.toggle('is-hidden', !remote && !(local && state.localMedia.availableOutputs.length > 1));
     $('#advancedOptions')?.classList.add('is-hidden');
     $('#advancedToggle')?.setAttribute('aria-expanded', 'false');
     $('#trimProgressNote')?.classList.toggle('is-hidden', remote);
     if (remote) {
       populateRemoteExport();
+    } else if (local) {
+      populateLocalExport();
     } else {
       const media = new URLSearchParams(location.search).get('media') || 'archivo';
       const ext = (media.split('.').pop() || '').toUpperCase();
       $('#localFormatText').textContent = `${ext || 'Formato original'} · archivo preparado`;
+      $('#localSizeText').textContent = 'No disponible';
     }
     showModal($('#exportModal'));
   }
@@ -738,7 +809,8 @@
 
   function confirmExport() {
     if (state.exportContext === 'trim') {
-      if (!state.trim?.submitTrim()) return;
+      const output = state.localMedia ? ($('#formatSelect')?.value || 'original') : '';
+      if (!state.trim?.submitTrim(output)) return;
       closeModal();
       showToast('Preparando el recorte. La descarga comenzará al terminar.');
       return;
@@ -823,13 +895,13 @@
         return;
       }
       const response = request.response || {};
-      const media = response.file || String(response.url || '').split('/').pop();
-      if (!media) {
-        $('#dropZoneError').textContent = 'La subida terminó, pero el backend no devolvió el archivo preparado.';
+      const mediaID = response.mediaId || response.id;
+      if (!mediaID) {
+        $('#dropZoneError').textContent = 'La subida terminó, pero el backend no devolvió el identificador del medio.';
         return;
       }
       $('#uploadProgressLabel').textContent = 'Abriendo el área de trabajo…';
-      location.assign(`/trim?media=${encodeURIComponent(media)}`);
+      location.assign(`/trim?media=${encodeURIComponent(mediaID)}`);
     });
     request.addEventListener('error', () => {
       $('#dropZone')?.classList.add('is-error');
@@ -1023,7 +1095,20 @@
     if (!player) return;
     const isAudio = workspace.dataset.audio === 'true';
     const media = new URLSearchParams(location.search).get('media') || workspace.dataset.mediaUrl.split('/').pop();
-    $('#workspaceTitle').textContent = friendlyMediaName(media);
+    state.localMedia = workspace.dataset.mediaId ? {
+      mediaId: workspace.dataset.mediaId,
+      originalName: workspace.dataset.originalName || 'Medio preparado',
+      sizeBytes: Number(workspace.dataset.sizeBytes) || 0,
+      size: workspace.dataset.mediaSize || 'No disponible',
+      durationSeconds: Number(workspace.dataset.durationSeconds) || 0,
+      mediaType: workspace.dataset.mediaType || (isAudio ? 'audio' : 'video'),
+      container: workspace.dataset.container || '',
+      mimeType: workspace.dataset.mimeType || '',
+      width: Number(workspace.dataset.width) || null,
+      height: Number(workspace.dataset.height) || null,
+      availableOutputs: String(workspace.dataset.availableOutputs || 'original').split(',').filter(Boolean),
+    } : null;
+    $('#workspaceTitle').textContent = state.localMedia?.originalName || friendlyMediaName(media);
 
     const playerBox = $('#playerBox');
     const waveCanvas = $('#waveCanvas');
@@ -1429,7 +1514,7 @@
       });
     });
 
-    function submitTrim() {
+    function submitTrim(output = '') {
       if (!(duration > 0 && selectionEnd > selectionStart && media)) {
         showToast('No hay un rango de corte válido.', 'error');
         return false;
@@ -1439,11 +1524,16 @@
       form.action = '/api/trim';
       form.target = 'downloadFrame';
       const values = {
-        media,
         start: selectionStart.toFixed(3),
         end: selectionEnd.toFixed(3),
-        container: isAudio ? 'mp3' : 'mp4',
       };
+      if (state.localMedia) {
+        values.media_id = state.localMedia.mediaId;
+        values.output = output || 'original';
+      } else {
+        values.media = media;
+        values.container = isAudio ? 'mp3' : 'mp4';
+      }
       Object.entries(values).forEach(([name, value]) => {
         const input = document.createElement('input');
         input.type = 'hidden';

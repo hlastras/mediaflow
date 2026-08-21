@@ -1,10 +1,23 @@
 {{ define "trim" }}{{ template "base" . }}{{ end }}
 
 {{ define "content" }}
-<section class="workspace" id="trimWorkspace" data-audio="{{ .IsAudio }}" data-media-url="{{ .MediaURL }}">
+<section class="workspace" id="trimWorkspace"
+  data-audio="{{ .IsAudio }}"
+  data-media-url="{{ .MediaURL }}"
+  {{ with .LocalMedia }}data-media-id="{{ .MediaID }}"
+  data-original-name="{{ .OriginalName }}"
+  data-size-bytes="{{ .SizeBytes }}"
+  data-media-size="{{ $.MediaSize }}"
+  data-duration-seconds="{{ .DurationSeconds }}"
+  data-media-type="{{ .MediaType }}"
+  data-container="{{ .Container }}"
+  data-mime-type="{{ .MIMEType }}"
+  data-width="{{ .Width }}"
+  data-height="{{ .Height }}"
+  data-available-outputs="{{ $.AvailableOutputs }}"{{ end }}>
   <div class="workspace-context">
     <div class="workspace-title-wrap">
-      <h1 id="workspaceTitle">{{ if .MediaURL }}Medio preparado{{ else }}No hay medio preparado{{ end }}</h1>
+      <h1 id="workspaceTitle">{{ with .LocalMedia }}{{ .OriginalName }}{{ else }}{{ if .MediaURL }}Medio preparado{{ else }}No hay medio preparado{{ end }}{{ end }}</h1>
       <span class="mono" id="workspaceDuration">--:--</span>
     </div>
     <button class="btn secondary subtitle-toggle" id="subtitleToggle" type="button" aria-expanded="false" aria-controls="subtitlePanel">
