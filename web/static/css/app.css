@@ -299,8 +299,8 @@ svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-
 .check-icon svg { width: 18px; height: 18px; fill: currentColor; stroke: none; }
 .check-btn:hover .check-icon { background: var(--accent); color: var(--on-accent); transform: scale(1.04); }
 
-.subtitle-panel { width: 0; overflow: hidden; border-left: 0 solid var(--border-default); background: var(--bg-surface); opacity: 0; visibility: hidden; transition: width 200ms cubic-bezier(.2,0,0,1), opacity 160ms, padding 200ms, visibility 0s 200ms; }
-.subtitle-panel.is-open { width: 320px; flex: 0 0 320px; border-left-width: 1px; padding: 24px; opacity: 1; visibility: visible; overflow: auto; transition-delay: 0s; }
+.subtitle-panel { width: 0; height: 0; align-self: flex-start; overflow: hidden; border-left: 0 solid var(--border-default); background: var(--bg-surface); opacity: 0; visibility: hidden; transition: width 200ms cubic-bezier(.2,0,0,1), opacity 160ms, padding 200ms, visibility 0s 200ms; }
+.subtitle-panel.is-open { width: 320px; height: auto; align-self: stretch; flex: 0 0 320px; border-left-width: 1px; padding: 24px; opacity: 1; visibility: visible; overflow: auto; transition-delay: 0s; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; }
 .panel-heading h2 { margin: 0; font: 600 20px/1.4 "Space Grotesk", sans-serif; }
 .todo-callout { margin-top: 18px; padding: 14px; border-radius: 10px; border: 1px solid var(--border-default); background: var(--accent-subtle); }
@@ -378,6 +378,33 @@ svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-
 @keyframes screen-in { from { opacity: 0; transform: translateY(12px); } }
 @keyframes modal-in { from { opacity: 0; transform: translateY(12px) scale(.98); } }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
+
+/* Keep the complete video editor visible on short desktop viewports. */
+@media (min-width: 1121px) and (max-height: 900px) {
+  .workspace[data-audio="false"] { min-height: calc(100vh - 65px); padding-bottom: 64px; }
+  .workspace[data-audio="false"] .workspace-context { height: 46px; }
+  .workspace[data-audio="false"] .workspace-main { padding: 14px 32px 0; }
+  .workspace[data-audio="false"] .media-well {
+    width: min(100%, clamp(640px, calc(177.78vh - 622px), 960px));
+  }
+  .workspace[data-audio="false"] .transport-row {
+    width: min(100%, clamp(640px, calc(177.78vh - 622px), 960px));
+    margin-top: 10px;
+    grid-template-columns: 44px 1fr auto;
+    gap: 12px;
+  }
+  .workspace[data-audio="false"] .transport-play { width: 44px; height: 44px; }
+  .workspace[data-audio="false"] .cut-controls { margin-top: 10px; }
+  .workspace[data-audio="false"] .cut-group > label,
+  .workspace[data-audio="false"] .cut-label { margin-bottom: 4px; }
+  .workspace[data-audio="false"] .mark-btn { min-height: 42px; }
+  .workspace[data-audio="false"] .quick-edge { min-height: 40px; }
+  .workspace[data-audio="false"] .timecode-input { height: 42px; }
+  .workspace[data-audio="false"] .check-icon { width: 38px; height: 38px; }
+  .workspace[data-audio="false"] .main-check .check-icon { width: 44px; height: 44px; }
+  .workspace[data-audio="false"] .check-btn { gap: 4px; }
+  .workspace[data-audio="false"] .workspace-footer { height: 64px; }
+}
 
 @media (max-width: 1120px) {
   .cut-controls { grid-template-columns: 1fr; max-width: 760px; gap: 18px; }
