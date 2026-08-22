@@ -23,16 +23,28 @@ import (
 )
 
 type Server struct {
-	mux       *http.ServeMux
-	templates map[string]*template.Template
-	staticFS  http.Handler
-	jobs      *jobStore
-	media     *localMediaStore
-	probeFile func(context.Context, string, string) (uploadedMediaProbe, error)
-	ffmpegLab bool
+	mux            *http.ServeMux
+	templates      map[string]*template.Template
+	staticFS       http.Handler
+	jobs           *jobStore
+	media          *localMediaStore
+	probeFile      func(context.Context, string, string) (uploadedMediaProbe, error)
+	ffmpegLab      bool
+	processingMode ProcessingMode
 }
 
 func NewServer() *Server {
+	config, err := LoadRuntimeConfigFromEnv()
+	if err != nil {
+		panic(err)
+	}
+	return NewServerWithConfig(config)
+}
+
+func NewServerWithConfig(config RuntimeConfig) *Server {
+	if !config.ProcessingMode.Valid() {
+		panic("invalid MediaFlow processing mode")
+	}
 	s := &Server{mux: http.NewServeMux()}
 
 	// Templates on disk
@@ -47,6 +59,7 @@ func NewServer() *Server {
 	s.media = newLocalMediaStore(stagingRoot())
 	s.probeFile = probeUploadedMedia
 	s.ffmpegLab = envEnabled("MEDIAFLOW_FFMPEG_LAB")
+	s.processingMode = config.ProcessingMode
 
 	s.routes()
 	return s
@@ -87,11 +100,15 @@ func setStaticAssetHeaders(header http.Header, path string) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/internal/ffmpeg-lab" {
+	if r.URL.Path == "/internal/ffmpeg-lab" || (s.processingMode.UsesClient() && isApplicationPage(r.URL.Path)) {
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
 	}
 	s.mux.ServeHTTP(w, r)
+}
+
+func isApplicationPage(path string) bool {
+	return path == "/" || path == "/trim"
 }
 
 type pageData struct {
@@ -102,6 +119,11 @@ type pageData struct {
 	MediaSize        string
 	AvailableOutputs string
 	FFmpegLab        bool
+	ProcessingMode   string
+}
+
+func (s *Server) page(title string) pageData {
+	return pageData{Title: title, ProcessingMode: string(s.processingMode)}
 }
 
 func envEnabled(name string) bool {
@@ -119,7 +141,8 @@ func (s *Server) handleFFmpegLab(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := s.templates["ffmpeg_lab"]
-	data := pageData{Title: "MediaFlow – Laboratorio FFmpeg WASM", FFmpegLab: true}
+	data := s.page("MediaFlow – Laboratorio FFmpeg WASM")
+	data.FFmpegLab = true
 	if err := t.ExecuteTemplate(w, "base", data); err != nil {
 		log.Printf("template render FFmpeg lab: %v", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -132,7 +155,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := s.templates["home"]
-	data := pageData{Title: "MediaFlow"}
+	data := s.page("MediaFlow")
 	tmpl := "base"
 	if isHTMX(r) {
 		tmpl = "content"
@@ -164,7 +187,10 @@ func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(mediaFile), "."))
 		isAudio = isAudioExt(ext)
 	}
-	data := pageData{Title: "MediaFlow – Cortar", MediaURL: mediaURL, IsAudio: isAudio, LocalMedia: uploaded}
+	data := s.page("MediaFlow – Cortar")
+	data.MediaURL = mediaURL
+	data.IsAudio = isAudio
+	data.LocalMedia = uploaded
 	if uploaded != nil {
 		data.MediaSize = uploaded.sizeLabel()
 		data.AvailableOutputs = uploaded.availableOutputsValue()
@@ -268,35 +294,40 @@ type ytDlpFormat struct {
 }
 
 type formatVM struct {
-	ID                 string
-	Ext                string
-	Resolution         string
-	FPS                string
-	Channels           string
-	FileSize           string
-	FileSizeBytes      int64
-	FileSizeApprox     bool
-	TBR                string
-	Protocol           string
-	VCodec             string
-	VBR                string
-	ACodec             string
-	ABR                string
-	ASR                string
-	Info               string
-	Kind               string // audio | video | av | unknown
-	Language           string
-	LanguagePreference float64
-	Original           bool
-	AutoDubbed         bool
+	ID                  string
+	Ext                 string
+	Resolution          string
+	FPS                 string
+	Channels            string
+	FileSize            string
+	FileSizeBytes       int64
+	FileSizeApprox      bool
+	TBR                 string
+	Protocol            string
+	VCodec              string
+	VBR                 string
+	ACodec              string
+	ABR                 string
+	ASR                 string
+	Info                string
+	Kind                string // audio | video | av | unknown
+	Language            string
+	LanguagePreference  float64
+	Original            bool
+	AutoDubbed          bool
+	VideoCodec          string
+	AudioCodec          string
+	ClientProcessable   bool
+	IncompatibilityCode string
 }
 
 type formatsViewData struct {
-	Formats       []formatVM
-	BestAudioID   string
-	BestVideoID   string
-	Metadata      mediaMetadataVM
-	OutputOptions []outputOptionVM
+	Formats         []formatVM
+	BestAudioID     string
+	BestVideoID     string
+	Metadata        mediaMetadataVM
+	OutputOptions   []outputOptionVM
+	RejectedFormats int
 }
 
 type mediaMetadataVM struct {
@@ -457,14 +488,22 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 		vms = append(vms, vm)
 	}
 
-	// Apply only storyboard filter (leave other variants intact), then ordering
+	metadata := buildMediaMetadata(result, url, vms)
+	// Apply only storyboard filtering first. Client deployments additionally
+	// remove codecs the bundled WASM core cannot decode before any automatic
+	// quality selection is made.
 	filtered := NewFormatFilterWith(FormatFilterOpts{StoryboardOnly: true}).Apply(vms)
+	rejectedFormats := 0
+	if s.processingMode.UsesClient() {
+		filtered, rejectedFormats = filterClientProcessableFormats(filtered)
+	} else {
+		filtered, _ = annotateFormatCompatibility(filtered)
+	}
 	sorted := NewFormatSorter().Sort(filtered)
 	// Compute best selections for convenience in UI
 	bestAudio, bestVideo := computeBestIDs(sorted)
-	metadata := buildMediaMetadata(result, url, sorted)
 	outputOptions := buildOutputCatalog(sorted, metadata.DurationSeconds)
-	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo, Metadata: metadata, OutputOptions: outputOptions}
+	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo, Metadata: metadata, OutputOptions: outputOptions, RejectedFormats: rejectedFormats}
 	t := s.templates["home"]
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, "formats_tbody", data); err != nil {
@@ -870,6 +909,19 @@ func outputProcessingArgs(container string) []string {
 	return videoContainerArgs(container)
 }
 
+func (s *Server) rejectClientNativeTranscode(w http.ResponseWriter, selection mediaSelection) bool {
+	if !s.processingMode.UsesClient() || !isAudioOutputContainer(selection.Container) {
+		return false
+	}
+	writeAPIError(
+		w,
+		http.StatusConflict,
+		"client_processing_required",
+		"Este despliegue convierte el audio en el navegador. El servidor no ejecutará una conversión nativa como alternativa silenciosa.",
+	)
+	return true
+}
+
 // --- Download API ---
 
 // handleDownload downloads and optionally combines formats via yt-dlp and streams the file as attachment.
@@ -895,6 +947,9 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	selection, err := resolveMediaSelection(r.Form)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if s.rejectClientNativeTranscode(w, selection) {
 		return
 	}
 	sel := selection.formatSelector()
@@ -964,6 +1019,9 @@ func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
 	selection, err := resolveMediaSelection(r.Form)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if s.rejectClientNativeTranscode(w, selection) {
 		return
 	}
 	sel := selection.formatSelector()
@@ -1140,6 +1198,9 @@ func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if s.rejectClientNativeTranscode(w, selection) {
+		return
+	}
 	sel := selection.formatSelector()
 	container := selection.Container
 
@@ -1231,6 +1292,9 @@ func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 	selection, err := resolveMediaSelection(r.Form)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if s.rejectClientNativeTranscode(w, selection) {
 		return
 	}
 	sel := selection.formatSelector()
@@ -1489,6 +1553,13 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "el archivo no contiene audio o vídeo compatible", http.StatusBadRequest)
 		return
 	}
+	if s.processingMode.UsesClient() {
+		compatibility := evaluateMediaCompatibility(probe.VideoCodec, probe.AudioCodec, probe.Container)
+		if !compatibility.ClientProcessable {
+			writeAPIError(w, http.StatusUnsupportedMediaType, compatibility.IncompatibilityCode, compatibility.IncompatibilityCause)
+			return
+		}
+	}
 	if probe.SizeBytes <= 0 {
 		probe.SizeBytes = written
 	}
@@ -1574,6 +1645,14 @@ func isHTMX(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get("HX-Request"), "true")
 }
 
+func writeAPIError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message}); err != nil {
+		log.Printf("api error response: %v", err)
+	}
+}
+
 // --- Trim cut API ---
 // handleTrimCut takes a staged media file and start/end seconds and returns the cut as attachment.
 // Form fields:
@@ -1584,6 +1663,15 @@ func isHTMX(r *http.Request) bool {
 func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.processingMode.UsesClient() {
+		writeAPIError(
+			w,
+			http.StatusConflict,
+			"client_processing_required",
+			"Este despliegue procesa en el navegador. La exportación cliente se integrará en la siguiente fase y el servidor no ejecutará FFmpeg como alternativa silenciosa.",
+		)
 		return
 	}
 	if err := r.ParseForm(); err != nil {

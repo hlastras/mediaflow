@@ -1,4 +1,11 @@
 import { FFmpeg } from '/static/vendor/ffmpeg/ffmpeg-0.12.15-mf1/index.js';
+import {
+  CLIENT_MEDIA_CAPABILITIES,
+  evaluateClientMediaInput,
+} from '/static/js/media-capabilities.js';
+import { createLimitedFFmpegLogger } from '/static/js/ffmpeg-log.js';
+
+export { createLimitedFFmpegLogger } from '/static/js/ffmpeg-log.js';
 
 const CORE_VERSION = '0.12.10';
 const WRAPPER_VERSION = '0.12.15';
@@ -227,6 +234,43 @@ function parseProcessedSeconds(message) {
   return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
 }
 
+function classifyFFmpegFailure(logText, cause) {
+  const detail = `${String(logText || '')}\n${String(cause?.message || cause || '')}`;
+  if (/Missing Sequence Header|hardware accelerated AV1 decoding|Failed to get pixel format/i.test(detail)) {
+    return new MediaProcessorError(
+      'unsupported_input_codec',
+      'El vídeo usa AV1 y el motor incluido en el navegador no puede decodificarlo. Usa una fuente H.264 o el modo servidor.',
+      cause
+    );
+  }
+  if (/memory access out of bounds|out of memory|Cannot enlarge memory arrays/i.test(detail)) {
+    return new MediaProcessorError(
+      'wasm_memory_exhausted',
+      'El navegador agotó la memoria disponible durante el procesamiento multimedia.',
+      cause
+    );
+  }
+  return null;
+}
+
+function createProgressReporter(onProgress) {
+  let lastPhase = '';
+  let lastProgress = -1;
+  let lastAt = 0;
+  return (update) => {
+    if (!onProgress) return;
+    const now = performance.now();
+    const progress = Number(update?.progress);
+    const changedPhase = update?.phase !== lastPhase;
+    const significantProgress = Number.isFinite(progress) && (progress >= 1 || progress - lastProgress >= 0.005);
+    if (!changedPhase && !significantProgress && now - lastAt < 100) return;
+    lastPhase = update?.phase || lastPhase;
+    if (Number.isFinite(progress)) lastProgress = progress;
+    lastAt = now;
+    onProgress(update);
+  };
+}
+
 export class MediaProcessorError extends Error {
   constructor(code, message, cause) {
     super(message, cause ? { cause } : undefined);
@@ -250,6 +294,7 @@ export function mediaProcessorCapabilities() {
     multiThread: isolated && sharedArrayBuffer && hardwareConcurrency > 1,
     fileSystemAccess: typeof globalThis.showSaveFilePicker === 'function',
     memoryMeasurement: typeof performance.measureUserAgentSpecificMemory === 'function',
+    media: CLIENT_MEDIA_CAPABILITIES,
   };
 }
 
@@ -340,6 +385,9 @@ export class MediaProcessor extends EventTarget {
       videoThreads = DEFAULT_VIDEO_ENCODER_THREADS,
       videoCodec = 'h264',
       audioCodec = 'aac',
+      inputVideoCodec = '',
+      inputAudioCodec = '',
+      inputContainer = '',
       onLog,
       onProgress,
       onStatus,
@@ -349,7 +397,15 @@ export class MediaProcessor extends EventTarget {
       throw new MediaProcessorError('invalid_input', 'Selecciona un archivo multimedia válido.');
     }
     if (input.size <= 0 || input.size > MAX_INPUT_BYTES) {
-      throw new MediaProcessorError('input_too_large', 'El piloto admite archivos de hasta 2 GB.');
+      throw new MediaProcessorError('input_too_large', 'El procesamiento en navegador admite archivos de hasta 2 GB.');
+    }
+    const inputCompatibility = evaluateClientMediaInput({
+      videoCodec: inputVideoCodec,
+      audioCodec: inputAudioCodec,
+      container: inputContainer || extensionOf(input.name),
+    });
+    if (!inputCompatibility.processable) {
+      throw new MediaProcessorError(inputCompatibility.code, inputCompatibility.message);
     }
     if (this.abortController) {
       throw new MediaProcessorError('busy', 'Ya hay una operación multimedia en curso.');
@@ -420,17 +476,19 @@ export class MediaProcessor extends EventTarget {
     let heapPeak = performance.memory?.usedJSHeapSize || 0;
     let inputMounted = false;
     let fontsMounted = false;
+    const logSink = createLimitedFFmpegLogger(onLog);
+    const reportProgress = createProgressReporter(onProgress);
 
     this.logCallback = ({ message }) => {
-      if (String(message).trim() !== 'Aborted()') onLog?.(message);
+      logSink.write(message);
       const processed = parseProcessedSeconds(message);
       if (processed !== null && selectedDuration > 0) {
-        onProgress?.({ phase: 'processing', progress: clamp(processed / selectedDuration, 0, 0.99), processedSeconds: processed });
+        reportProgress({ phase: 'processing', progress: clamp(processed / selectedDuration, 0, 0.99), processedSeconds: processed });
       }
     };
     this.progressCallback = ({ progress, time }) => {
       if (!Number.isFinite(progress)) return;
-      onProgress?.({ phase: 'processing', progress: clamp(progress, 0, 0.99), processedMicroseconds: time });
+      reportProgress({ phase: 'processing', progress: clamp(progress, 0, 0.99), processedMicroseconds: time });
     };
 
     try {
@@ -484,10 +542,13 @@ export class MediaProcessor extends EventTarget {
       const processStartedAt = performance.now();
       const exitCode = await this.ffmpeg.exec(args, -1, { signal: this.abortController.signal });
       metrics.processMs = performance.now() - processStartedAt;
+      logSink.flush();
       if (exitCode !== 0) {
-        throw new MediaProcessorError('ffmpeg_failed', `FFmpeg terminó con código ${exitCode}.`);
+        throw classifyFFmpegFailure(logSink.diagnosticText(), `FFmpeg terminó con código ${exitCode}.`)
+          || new MediaProcessorError('ffmpeg_failed', `FFmpeg terminó con código ${exitCode}.`);
       }
-      onLog?.('FFmpeg terminó correctamente (código 0).');
+      logSink.write('FFmpeg terminó correctamente (código 0).');
+      logSink.flush();
 
       onStatus?.({ phase: 'reading', message: 'Leyendo el archivo resultante de la memoria WASM…' });
       const outputReadStartedAt = performance.now();
@@ -502,13 +563,16 @@ export class MediaProcessor extends EventTarget {
       metrics.frontendOverheadMs = Math.max(0, metrics.totalMs - metrics.processMs);
       metrics.realtimeFactor = selectedDuration > 0 ? metrics.processMs / 1000 / selectedDuration : null;
       metrics.jsHeapPeakBytes = heapPeak || null;
-      onProgress?.({ phase: 'done', progress: 1, processedSeconds: selectedDuration });
+      reportProgress({ phase: 'done', progress: 1, processedSeconds: selectedDuration });
       onStatus?.({ phase: 'done', message: 'Archivo listo.' });
       return { blob, fileName: outputName, mimeType: output.mimeType, metrics, args };
     } catch (error) {
+      logSink.flush();
       if (error?.name === 'AbortError' || this.abortController?.signal.aborted) {
         throw new MediaProcessorError('cancelled', 'La operación se ha cancelado.', error);
       }
+      const diagnosed = classifyFFmpegFailure(logSink.diagnosticText(), error);
+      if (diagnosed) throw diagnosed;
       if (error instanceof MediaProcessorError) throw error;
       throw new MediaProcessorError('processing_failed', 'No se pudo procesar el archivo en el navegador.', error);
     } finally {

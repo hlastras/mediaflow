@@ -4,7 +4,7 @@
 
 **Fecha:** 22/08/2026
 
-**Estado:** Fase 0 validada como prueba de concepto en Chrome; Fase 1 es el siguiente trabajo
+**Estado:** Fases 0 y 1 implementadas; Fase 2 es el siguiente trabajo
 
 **Alcance:** recorte, conversión de formato/códec y futura incrustación de subtítulos. La generación y traducción de subtítulos siguen fuera de esta fase.
 
@@ -29,15 +29,30 @@ Las pruebas en Chrome confirman la viabilidad técnica de cortar audio/vídeo,
 extraer audio, recodificar y quemar subtítulos. También han permitido detectar
 límites reales, en especial la imposibilidad de decodificar AV1 con el núcleo
 actual. La matriz de Chrome/Edge, Firefox y Safari continúa siendo obligatoria
-antes de considerar el procesamiento cliente apto para producción, pero deja de
-bloquear el inicio de la Fase 1. `/api/trim`, la subida local y el resto del
-flujo de producción permanecen intactos hasta que la nueva ruta se integre de
-forma configurable.
+antes de considerar el procesamiento cliente apto para producción. El flujo de
+producción continúa usando el backend por defecto; al elegir explícitamente
+`client`, las rutas que recodificarían en el servidor se bloquean hasta que las
+fases siguientes conecten el editor al motor del navegador.
+
+La Fase 1 ya está implementada. El despliegue selecciona de forma estricta
+`MEDIAFLOW_PROCESSING_MODE=client|server`, publica el modo en el documento y
+activa aislamiento de origen en las páginas de aplicación cuando corresponde.
+El motor reutilizable conserva la API `load`, `process`, `cancel`, `dispose`,
+modela operaciones controladas, limita progreso y logs, agrupa repeticiones y
+traduce fallos conocidos a errores tipados. La matriz de capacidades vive en un
+módulo independiente y tiene una política equivalente en Go.
+
+En `client`, AV1 se excluye de los formatos remotos antes de seleccionar la
+calidad y se rechaza en las subidas heredadas tras inspeccionarlo. Los endpoints
+nativos de recorte y conversión de audio se niegan a actuar como fallback
+silencioso. Esto deja el modo cliente deliberadamente incompleto en la UI hasta
+la Fase 2: la seguridad de ubicación está activa, pero la exportación real del
+editor aún no está conectada al motor WASM.
 
 ## 1. Decisión propuesta
 
-MediaFlow debe soportar dos despliegues explícitos mediante una variable de
-entorno provisional `MEDIAFLOW_PROCESSING_MODE=client|server`:
+MediaFlow soporta dos despliegues explícitos mediante
+`MEDIAFLOW_PROCESSING_MODE=client|server`:
 
 - `client`: el navegador ejecuta FFmpeg WASM y la Raspberry se limita a
   análisis, descarga, proxy y almacenamiento temporal.
@@ -353,6 +368,10 @@ de producción, no una condición para empezar la Fase 1.
 - Conservar el endpoint nativo como implementación del modo servidor, no solo
   como rollback informal.
 
+**Resultado:** implementado. Incluye pruebas unitarias Go y JavaScript para la
+configuración, normalización, rechazo temprano de AV1, aislamiento, ausencia de
+fallback nativo y agrupación de logs.
+
 ### Fase 2 — Archivos locales sin backend
 
 Es el primer flujo real recomendado porque no depende de CORS ni de `yt-dlp`:
@@ -466,13 +485,11 @@ Cuando exista el servicio de transcripción/traducción:
 
 ## 13. Orden inmediato recomendado
 
-1. Iniciar la Fase 1 separando el motor validado de la UI del laboratorio.
-2. Añadir el modo configurable `client|server` sin alterar todavía el flujo de
-   producción predeterminado.
-3. Centralizar la matriz de capacidades y la detección temprana de AV1.
-4. Limitar logs repetidos y completar los errores tipados.
-5. Probar el motor endurecido en un segundo navegador/equipo.
-6. Empezar la Fase 2 migrando primero los archivos locales.
+1. Probar el motor endurecido en un segundo navegador/equipo.
+2. Empezar la Fase 2 migrando primero los archivos locales.
+3. Conservar `File`, metadatos y URL de objeto sin llamar a `/api/upload`.
+4. Conectar la exportación local al motor WASM y guardar el resultado sin pasar
+   por el backend.
 
 ## 14. Referencias técnicas
 

@@ -63,6 +63,8 @@ type uploadResponse struct {
 	MIMEType         string   `json:"mimeType"`
 	Width            *int     `json:"width"`
 	Height           *int     `json:"height"`
+	VideoCodec       string   `json:"videoCodec,omitempty"`
+	AudioCodec       string   `json:"audioCodec,omitempty"`
 	AvailableOutputs []string `json:"availableOutputs"`
 
 	// Legacy aliases remain temporarily so existing clients keep working. They
@@ -82,6 +84,8 @@ func newUploadResponse(media localMedia) uploadResponse {
 		MediaType:        media.MediaType,
 		Container:        media.Container,
 		MIMEType:         media.MIMEType,
+		VideoCodec:       normalizeVideoCodec(media.VideoCodec),
+		AudioCodec:       normalizeAudioCodec(media.AudioCodec),
 		AvailableOutputs: append([]string(nil), media.AvailableOutputs...),
 		ID:               media.MediaID,
 		URL:              media.mediaURL(),

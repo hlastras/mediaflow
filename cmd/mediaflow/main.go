@@ -10,9 +10,13 @@ import (
 
 func main() {
 	addr := getEnv("ADDR", ":8080")
-	srv := httpserver.NewServer()
+	config, err := httpserver.LoadRuntimeConfigFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httpserver.NewServerWithConfig(config)
 
-	log.Printf("mediaflow listening on %s", addr)
+	log.Printf("mediaflow listening on %s (processing=%s)", addr, config.ProcessingMode)
 	if err := http.ListenAndServe(addr, srv); err != nil {
 		log.Fatal(err)
 	}

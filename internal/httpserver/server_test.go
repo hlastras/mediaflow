@@ -3,6 +3,7 @@ package httpserver
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,53 @@ func TestFFmpegLabResponseEnablesCrossOriginIsolation(t *testing.T) {
 	}
 	if got := response.Header().Get("Cross-Origin-Embedder-Policy"); got != "require-corp" {
 		t.Fatalf("COEP = %q, want require-corp", got)
+	}
+}
+
+func TestClientModeEnablesCrossOriginIsolationOnApplicationPages(t *testing.T) {
+	server := &Server{mux: http.NewServeMux(), processingMode: ProcessingModeClient}
+	request := httptest.NewRequest(http.MethodGet, "/trim", nil)
+	response := httptest.NewRecorder()
+
+	server.ServeHTTP(response, request)
+
+	if got := response.Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
+		t.Fatalf("COOP = %q, want same-origin", got)
+	}
+	if got := response.Header().Get("Cross-Origin-Embedder-Policy"); got != "require-corp" {
+		t.Fatalf("COEP = %q, want require-corp", got)
+	}
+}
+
+func TestClientModeRefusesNativeTrimFallback(t *testing.T) {
+	server := &Server{processingMode: ProcessingModeClient}
+	request := httptest.NewRequest(http.MethodPost, "/api/trim", nil)
+	response := httptest.NewRecorder()
+
+	server.handleTrimCut(response, request)
+
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusConflict)
+	}
+	if body := response.Body.String(); !strings.Contains(body, "client_processing_required") {
+		t.Fatalf("body = %q, want typed client-processing error", body)
+	}
+}
+
+func TestClientModeRefusesNativeAudioConversion(t *testing.T) {
+	server := &Server{processingMode: ProcessingModeClient}
+	form := strings.NewReader("url=https%3A%2F%2Fexample.test%2Faudio&format_id=140&container=mp3")
+	request := httptest.NewRequest(http.MethodPost, "/api/download/start", form)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+
+	server.handleDownloadStart(response, request)
+
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d; body = %q", response.Code, http.StatusConflict, response.Body.String())
+	}
+	if body := response.Body.String(); !strings.Contains(body, "client_processing_required") {
+		t.Fatalf("body = %q, want typed client-processing error", body)
 	}
 }
 

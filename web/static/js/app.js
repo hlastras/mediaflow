@@ -11,6 +11,7 @@
     lastDownloadOutput: null,
     localMedia: null,
     trim: null,
+    processingMode: document.documentElement.dataset.processingMode === 'client' ? 'client' : 'server',
   };
 
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -257,6 +258,10 @@
         languagePreference: Number(row.dataset.languagePreference) || 0,
         original: row.dataset.original === 'true',
         autoDubbed: row.dataset.autoDubbed === 'true',
+        videoCodec: row.dataset.videoCodec || '',
+        audioCodec: row.dataset.audioCodec || '',
+        clientProcessable: row.dataset.clientProcessable !== 'false',
+        incompatibilityCode: row.dataset.incompatibilityCode || '',
       };
     });
   }
@@ -289,6 +294,7 @@
       sourceName: element.dataset.sourceName?.trim() || sourceName($('#urlInput')?.value),
       width: Number(element.dataset.width) || 0,
       height: Number(element.dataset.height) || 0,
+      rejectedFormats: Number(element.dataset.rejectedFormats) || 0,
     };
   }
 
@@ -337,6 +343,17 @@
       image.removeAttribute('src');
       image.alt = '';
       image.classList.add('is-hidden');
+    }
+
+    if (state.processingMode === 'client' && resolved.rejectedFormats > 0) {
+      const proxy = $('#proxyState');
+      const strong = $('strong', proxy);
+      const small = $('small', proxy);
+      if (strong) strong.textContent = 'Calidad compatible con este navegador';
+      if (small) {
+        const count = resolved.rejectedFormats;
+        small.textContent = `${count} ${count === 1 ? 'variante AV1 se ha omitido' : 'variantes AV1 se han omitido'} antes de seleccionar la mejor calidad.`;
+      }
     }
   }
 
@@ -891,7 +908,8 @@
     request.addEventListener('load', () => {
       if (request.status < 200 || request.status >= 300) {
         $('#dropZone')?.classList.add('is-error');
-        $('#dropZoneError').textContent = 'No se pudo subir el archivo. Inténtalo de nuevo.';
+        const message = request.response?.message;
+        $('#dropZoneError').textContent = message || 'No se pudo subir el archivo. Inténtalo de nuevo.';
         return;
       }
       const response = request.response || {};
@@ -1106,6 +1124,8 @@
       mimeType: workspace.dataset.mimeType || '',
       width: Number(workspace.dataset.width) || null,
       height: Number(workspace.dataset.height) || null,
+      videoCodec: workspace.dataset.videoCodec || '',
+      audioCodec: workspace.dataset.audioCodec || '',
       availableOutputs: String(workspace.dataset.availableOutputs || 'original').split(',').filter(Boolean),
     } : null;
     $('#workspaceTitle').textContent = state.localMedia?.originalName || friendlyMediaName(media);
@@ -1515,6 +1535,10 @@
     });
 
     function submitTrim(output = '') {
+      if (state.processingMode === 'client') {
+        showToast('Este despliegue procesa en el navegador. La exportación cliente se conectará al editor en la siguiente fase.', 'error');
+        return false;
+      }
       if (!(duration > 0 && selectionEnd > selectionStart && media)) {
         showToast('No hay un rango de corte válido.', 'error');
         return false;

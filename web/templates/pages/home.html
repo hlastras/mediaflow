@@ -125,7 +125,8 @@
   data-media-type="{{ .Metadata.MediaType }}"
   data-source-name="{{ .Metadata.SourceName }}"
   data-width="{{ .Metadata.Width }}"
-  data-height="{{ .Metadata.Height }}"><td colspan="13"></td></tr>
+  data-height="{{ .Metadata.Height }}"
+  data-rejected-formats="{{ .RejectedFormats }}"><td colspan="13"></td></tr>
 {{ range .OutputOptions }}
 <tr hidden data-output-option
   data-option-id="{{ .OptionID }}"
@@ -141,7 +142,7 @@
 {{ end }}
 {{ if .Formats }}
   {{ range .Formats }}
-  <tr data-kind="{{ .Kind }}" data-id="{{ .ID }}" data-language="{{ .Language }}" data-language-preference="{{ .LanguagePreference }}" data-original="{{ .Original }}" data-auto-dubbed="{{ .AutoDubbed }}">
+  <tr data-kind="{{ .Kind }}" data-id="{{ .ID }}" data-language="{{ .Language }}" data-language-preference="{{ .LanguagePreference }}" data-original="{{ .Original }}" data-auto-dubbed="{{ .AutoDubbed }}" data-video-codec="{{ .VideoCodec }}" data-audio-codec="{{ .AudioCodec }}" data-client-processable="{{ .ClientProcessable }}" data-incompatibility-code="{{ .IncompatibilityCode }}">
     <td><input type="radio" name="select-{{ .Kind }}" value="{{ .ID }}"{{ if and (eq .Kind "audio") (eq .ID $.BestAudioID) }} checked{{ end }}{{ if and (ne .Kind "audio") (eq .ID $.BestVideoID) }} checked{{ end }} /></td>
     <td>{{ .ID }}</td><td>{{ .Ext }}</td><td>{{ .Resolution }}{{ if .FPS }} @ {{ .FPS }}{{ end }}</td><td>{{ .FileSize }}</td>
     <td>{{ .TBR }}</td><td>{{ .Protocol }}</td><td>{{ .VCodec }}</td><td>{{ .VBR }}</td><td>{{ .ACodec }}</td><td>{{ .ABR }}</td><td>{{ .ASR }}</td><td>{{ .Info }}</td>

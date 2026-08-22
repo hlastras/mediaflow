@@ -1,7 +1,7 @@
 # Pendientes de compatibilidad de códecs y modo de procesamiento
 
-**Estado:** pendiente de implementar. Este documento recoge decisiones y trabajo
-futuro; no implica que las validaciones descritas estén activas actualmente.
+**Estado:** mitigación inicial implementada en la Fase 1; la matriz completa de
+entradas y la integración del editor siguen pendientes.
 
 **Fecha del hallazgo:** 22 de agosto de 2026.
 
@@ -33,6 +33,12 @@ la misma política.
 No se debe mezclar silenciosamente ambos comportamientos. Si más adelante se
 añade un modo `auto`, deberá informar al usuario cuando una operación cambie del
 navegador al servidor.
+
+Implementado el 22 de agosto de 2026: el nombre definitivo es
+`MEDIAFLOW_PROCESSING_MODE`, el valor predeterminado es `server` y cualquier
+valor distinto de `client|server` impide arrancar. El modo se renderiza en el
+documento y los endpoints nativos con recodificación rechazan peticiones en
+modo cliente en vez de actuar como fallback.
 
 ## 2. Incidente confirmado: entrada AV1 incompatible con el núcleo WASM actual
 
@@ -118,6 +124,11 @@ Ejemplo conceptual:
 }
 ```
 
+Implementado parcialmente en la Fase 1: el backend normaliza las familias,
+elimina AV1 antes de ordenar y crear opciones, expone los códecs normalizados en
+el HTML parcial y comunica cuántas variantes se descartaron. Persistir esos
+datos en el futuro manifiesto remoto corresponde a las fases 3 y 4.
+
 ## 4. Comportamiento requerido para archivos locales
 
 En modo cliente, un archivo subido debe validarse **antes** de abrir el área de
@@ -141,6 +152,12 @@ Queda pendiente elegir el mecanismo de inspección local:
 
 La solución no debería subir el archivo al backend cuando se haya elegido modo
 cliente.
+
+Mitigación actual: mientras siga activo el flujo heredado `/api/upload`, el
+backend inspecciona con `ffprobe`, rechaza AV1 con
+`unsupported_input_codec` y elimina el staging temporal. En la Fase 2 el archivo
+no abandonará el navegador y esta validación se moverá al flujo local antes de
+abrir el editor.
 
 ## 5. No convertir esta regla en un `if AV1` disperso
 
@@ -202,13 +219,11 @@ Cada muestra debe probar como mínimo:
 ## 7. Registro y protección ante errores masivos
 
 Independientemente de añadir compatibilidad, el frontend no debería acumular
-decenas de miles de líneas iguales. Queda pendiente:
+decenas de miles de líneas iguales. La Fase 1 ya agrupa repeticiones, limita las
+líneas entregadas a la UI, conserva una cola diagnóstica y traduce AV1 y falta
+de memoria a errores estables. Queda pendiente:
 
-- Agrupar mensajes repetidos por texto y contador.
-- Establecer un máximo de líneas y bytes de log conservados.
 - Mantener siempre el comando, el primer error distinto y las últimas líneas.
-- Traducir errores conocidos a códigos estables como
-  `unsupported_input_codec`.
 - Cancelar pronto cuando la sonda detecte un códec no procesable, sin recorrer
   todo el archivo.
 
