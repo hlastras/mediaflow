@@ -17,8 +17,8 @@ No describe cambios ya resueltos de maquetación, temas, recorte, waveform o zoo
 | Hecho | Tarjeta del medio (P2) | Muestra metadatos reales y fallback visual | Ninguna para la tarjeta; la continuidad de sesión se abordará con el proxy |
 | Hecho | Modal de descarga remota | Usa catálogo normalizado, tamaños y opciones ejecutables | Ninguna para la descarga remota directa |
 | P1 | Proxy de edición | Se prepara al pulsar **Editar** y no en segundo plano | Proxy ligero, progreso, reintento y cancelación asociados a una sesión |
-| Hecho | Archivo local | Conserva identidad, metadatos validados y salidas ejecutables | Ninguna para este flujo; el progreso del recorte continúa en su tarea P1 |
-| P1 | Recorte/exportación | La petición es síncrona y no publica fases | Trabajo asíncrono de recorte con progreso, error, reintento y descarga posterior |
+| Hecho | Archivo local | En cliente permanece en la pestaña; en servidor conserva manifiesto validado | Ninguna para este flujo |
+| P1 servidor / Hecho cliente local | Recorte/exportación | WASM publica progreso local; FFmpeg nativo continúa síncrono | Trabajo asíncrono solo para el modo servidor y futuros artefactos remotos |
 | P1 | Errores | Algunos endpoints responden texto plano | Errores JSON estables, localizables y recuperables |
 | P1 | Ciclo de vida de trabajos | **Nuevo** no puede cancelar procesos en backend | Cancelación de proxy, descarga, recorte y subtítulos |
 | Fuera de esta fase | Subtítulos | Panel visible pero desactivado | Se abordará más adelante cuando exista acceso a IA para transcripción y traducción |
@@ -177,7 +177,10 @@ El catálogo específico para un archivo subido no forma parte de este punto; se
 
 **Estado actual**
 
-`POST /api/upload` inspecciona el contenido real con `ffprobe` antes de aceptarlo. Ya no confía exclusivamente en la extensión: valida el contenedor, exige al menos una pista reproducible y clasifica audio/vídeo ignorando carátulas incrustadas.
+En modo servidor, `POST /api/upload` inspecciona el contenido real con `ffprobe`
+antes de aceptarlo. En modo cliente, la Fase 2 conserva el `File` y una URL de
+objeto dentro de la pestaña, inspecciona el códec antes de P3 y bloquea
+`/api/upload` explícitamente.
 
 El archivo físico y un manifiesto JSON se guardan en staging. El navegador solo recibe un `mediaId` aleatorio; P3, `/media/:mediaId` y `/api/trim` resuelven internamente ese manifiesto. Así el nombre físico deja de actuar como identidad pública.
 
@@ -219,11 +222,15 @@ Los campos antiguos `id`, `url` y `file` continúan temporalmente en la respuest
 
 ---
 
-### 4.5. Progreso del recorte y exportación local
+### 4.5. Progreso del recorte y exportación local — Resuelto en modo cliente
 
 **Estado actual**
 
-`POST /api/trim` procesa el recorte y devuelve el attachment en la misma respuesta. No existe identificador de trabajo ni progreso consultable. El modal informa de esta limitación y se cierra después de enviar el formulario.
+Para archivos locales en modo cliente, el modal ya recibe las fases y el
+porcentaje de FFmpeg WASM, permite cancelar/reintentar y ofrece el `Blob` final
+sin enviarlo al backend. En modo servidor, `POST /api/trim` continúa procesando
+el recorte y devolviendo el attachment en la misma respuesta, sin progreso
+consultable.
 
 Marcadores actuales:
 

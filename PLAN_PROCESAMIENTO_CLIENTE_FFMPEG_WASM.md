@@ -4,7 +4,7 @@
 
 **Fecha:** 22/08/2026
 
-**Estado:** Fases 0 y 1 implementadas; Fase 2 es el siguiente trabajo
+**Estado:** Fases 0, 1 y 2 implementadas; Fase 3 es el siguiente trabajo
 
 **Alcance:** recorte, conversión de formato/códec y futura incrustación de subtítulos. La generación y traducción de subtítulos siguen fuera de esta fase.
 
@@ -43,11 +43,17 @@ traduce fallos conocidos a errores tipados. La matriz de capacidades vive en un
 módulo independiente y tiene una política equivalente en Go.
 
 En `client`, AV1 se excluye de los formatos remotos antes de seleccionar la
-calidad y se rechaza en las subidas heredadas tras inspeccionarlo. Los endpoints
-nativos de recorte y conversión de audio se niegan a actuar como fallback
-silencioso. Esto deja el modo cliente deliberadamente incompleto en la UI hasta
-la Fase 2: la seguridad de ubicación está activa, pero la exportación real del
-editor aún no está conectada al motor WASM.
+calidad y se rechaza en el navegador para archivos locales. Los endpoints
+nativos de subida, recorte y conversión de audio se niegan a actuar como
+fallback silencioso.
+
+La Fase 2 ya conecta el editor real para archivos locales. Conserva `File`,
+metadatos y URL de objeto en una sesión privada de la pestaña, reutiliza la
+waveform, zoom y controles actuales, y exporta mediante FFmpeg WASM con
+progreso, cancelación, reintento y descarga `blob:`. Los recortes conservando el
+formato usan copia de streams; un audio también puede convertirse a MP3,
+M4A/AAC u Opus. **Nuevo** libera la sesión y el resultado. El flujo remoto sigue
+bloqueado hasta las fases 3 y 4.
 
 ## 1. Decisión propuesta
 
@@ -383,6 +389,15 @@ Es el primer flujo real recomendado porque no depende de CORS ni de `yt-dlp`:
 - Exportar completamente en el navegador.
 - Liberar todos los recursos al pulsar **Nuevo**.
 
+**Resultado:** implementado. `/api/upload` se bloquea en modo cliente; el
+archivo se inspecciona mediante firmas de contenedor y metadatos del elemento
+multimedia, AV1 se rechaza antes de P3 y la navegación HTMX conserva el `File`
+sin una recarga. La exportación normal usa el motor WASM monohilo para recorte
+con copia de streams y conversiones de audio, mantiene el modal con progreso,
+permite cancelar/reintentar y descarga el `Blob` resultante. La sesión es
+volátil de forma intencionada: una recarga completa obliga a elegir de nuevo el
+archivo.
+
 ### Fase 3 — Sesión remota y proxy ligero
 
 - Crear `sourceId`, manifiesto persistente y trabajos cancelables.
@@ -485,11 +500,10 @@ Cuando exista el servicio de transcripción/traducción:
 
 ## 13. Orden inmediato recomendado
 
-1. Probar el motor endurecido en un segundo navegador/equipo.
-2. Empezar la Fase 2 migrando primero los archivos locales.
-3. Conservar `File`, metadatos y URL de objeto sin llamar a `/api/upload`.
-4. Conectar la exportación local al motor WASM y guardar el resultado sin pasar
-   por el backend.
+1. Probar el flujo local completo en un segundo navegador/equipo.
+2. Empezar la Fase 3 con la identidad estable de fuente y sus artefactos.
+3. Preparar un proxy ligero remoto y servirlo con `Range` sin recodificar.
+4. Conservar el modo servidor sin mezclarlo silenciosamente con el cliente.
 
 ## 14. Referencias técnicas
 

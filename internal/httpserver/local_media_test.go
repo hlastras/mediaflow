@@ -150,34 +150,22 @@ func TestHandleUploadReturnsValidatedLocalMediaContract(t *testing.T) {
 	}
 }
 
-func TestClientModeRejectsAV1UploadBeforeCreatingManifest(t *testing.T) {
+func TestClientModeRefusesLocalUploadBeforeCreatingStaging(t *testing.T) {
 	store := newLocalMediaStore(t.TempDir())
 	server := &Server{
 		media:          store,
 		processingMode: ProcessingModeClient,
-		probeFile: func(_ context.Context, _, _ string) (uploadedMediaProbe, error) {
-			return uploadedMediaProbe{
-				SizeBytes:        4096,
-				DurationSeconds:  12,
-				MediaType:        "video",
-				Container:        "mp4",
-				MIMEType:         "video/mp4",
-				VideoCodec:       "av1",
-				AudioCodec:       "aac",
-				AvailableOutputs: []string{"original"},
-			}, nil
-		},
 	}
 
-	request := newUploadRequest(t, "video-av1.mp4", []byte("fake mp4 contents"))
+	request := newUploadRequest(t, "video-local.mp4", []byte("fake mp4 contents"))
 	response := httptest.NewRecorder()
 	server.handleUpload(response, request)
 
-	if response.Code != http.StatusUnsupportedMediaType {
+	if response.Code != http.StatusConflict {
 		t.Fatalf("status = %d, body = %q", response.Code, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), "unsupported_input_codec") {
-		t.Fatalf("body = %q, want typed codec error", response.Body.String())
+	if !strings.Contains(response.Body.String(), "client_upload_not_allowed") {
+		t.Fatalf("body = %q, want typed client upload error", response.Body.String())
 	}
 	entries, err := os.ReadDir(store.root)
 	if err != nil {

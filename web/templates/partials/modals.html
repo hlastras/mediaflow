@@ -52,10 +52,11 @@
     <div class="export-progress-view is-hidden" id="exportProgressView">
       <h3>Preparando tu archivo</h3>
       <div class="phase-list">
-        <div class="phase is-active" id="downloadPhase"><span class="phase-spinner"></span><span>Descargando archivo</span><div class="phase-progress"><i id="exportProgressFill"></i></div><em class="mono" id="exportProgressPercent">0 %</em></div>
-        <div class="phase" id="processPhase"><span class="phase-dot"></span><span>Combinando y procesando</span></div>
+        <div class="phase is-active" id="downloadPhase"><span class="phase-spinner"></span><span id="downloadPhaseLabel">Descargando archivo</span><div class="phase-progress"><i id="exportProgressFill"></i></div><em class="mono" id="exportProgressPercent">0 %</em></div>
+        <div class="phase" id="processPhase"><span class="phase-dot"></span><span id="processPhaseLabel">Combinando y procesando</span></div>
       </div>
       <p class="mono progress-file" id="progressFileName">mediaflow.mp4</p>
+      <button class="btn secondary full-width is-hidden export-cancel" id="cancelExportBtn" type="button">Cancelar</button>
     </div>
 
     <div class="export-result-view is-hidden" id="exportSuccessView">
@@ -76,7 +77,7 @@
   <section class="modal discard-modal is-hidden" id="discardModal" role="dialog" aria-modal="true" aria-labelledby="discardTitle">
     <h2 id="discardTitle">¿Empezar de nuevo?</h2>
     <p>Perderás el corte y los subtítulos de este trabajo.</p>
-    <div class="modal-actions"><button class="btn secondary" type="button" data-close-modal>Cancelar</button><a class="btn destructive" href="/">Descartar y empezar</a></div>
+    <div class="modal-actions"><button class="btn secondary" type="button" data-close-modal>Cancelar</button><a class="btn destructive" id="confirmDiscardBtn" href="/">Descartar y empezar</a></div>
   </section>
 </div>
 <div class="toast-region" id="toastRegion" aria-live="polite"></div>

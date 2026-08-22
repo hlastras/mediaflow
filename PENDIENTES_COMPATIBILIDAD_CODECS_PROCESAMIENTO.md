@@ -1,7 +1,7 @@
 # Pendientes de compatibilidad de códecs y modo de procesamiento
 
-**Estado:** mitigación inicial implementada en la Fase 1; la matriz completa de
-entradas y la integración del editor siguen pendientes.
+**Estado:** mitigación e integración local implementadas en las Fases 1 y 2; la
+matriz completa de entradas sigue pendiente.
 
 **Fecha del hallazgo:** 22 de agosto de 2026.
 
@@ -129,7 +129,7 @@ elimina AV1 antes de ordenar y crear opciones, expone los códecs normalizados e
 el HTML parcial y comunica cuántas variantes se descartaron. Persistir esos
 datos en el futuro manifiesto remoto corresponde a las fases 3 y 4.
 
-## 4. Comportamiento requerido para archivos locales
+## 4. Comportamiento para archivos locales — Implementado en la Fase 2
 
 En modo cliente, un archivo subido debe validarse **antes** de abrir el área de
 trabajo. Si contiene AV1 con el núcleo actual, se debe detener el flujo y
@@ -143,21 +143,17 @@ No basta con comprobar si el elemento HTML `<video>` puede reproducirlo. Chrome,
 Safari o Firefox podrían reproducir AV1 mediante sus propios decodificadores,
 pero eso no significa que FFmpeg WASM pueda procesarlo.
 
-Queda pendiente elegir el mecanismo de inspección local:
+La Fase 2 analiza firmas de códec en la cabecera y cola del contenedor MP4/WebM,
+completa duración y dimensiones con el elemento multimedia y aplica la política
+central antes de abrir P3. AV1 se rechaza con `unsupported_input_codec` aunque
+el navegador sea capaz de reproducirlo por su cuenta.
 
-- Analizar metadatos del contenedor en el navegador con una biblioteca pequeña.
-- Incorporar `ffprobe` WASM.
-- Ejecutar una sonda controlada con FFmpeg WASM y obtener la información de
-  streams sin iniciar la recodificación.
-
-La solución no debería subir el archivo al backend cuando se haya elegido modo
-cliente.
-
-Mitigación actual: mientras siga activo el flujo heredado `/api/upload`, el
-backend inspecciona con `ffprobe`, rechaza AV1 con
-`unsupported_input_codec` y elimina el staging temporal. En la Fase 2 el archivo
-no abandonará el navegador y esta validación se moverá al flujo local antes de
-abrir el editor.
+El `File` y su URL de objeto permanecen en una sesión privada de la pestaña. El
+frontend no llama a `/api/upload` y ese endpoint responde
+`client_upload_not_allowed` en modo cliente para impedir filtraciones por un
+cliente antiguo o una regresión. El modo servidor mantiene la subida con
+`ffprobe`. Sigue pendiente sustituir la inspección por un parser completo o
+`ffprobe` WASM si aparecen contenedores donde las firmas no basten.
 
 ## 5. No convertir esta regla en un `if AV1` disperso
 

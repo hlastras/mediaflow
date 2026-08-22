@@ -115,6 +115,7 @@ type pageData struct {
 	Title            string
 	MediaURL         string
 	IsAudio          bool
+	ClientLocal      bool
 	LocalMedia       *localMedia
 	MediaSize        string
 	AvailableOutputs string
@@ -171,8 +172,16 @@ func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 	mediaRef := strings.TrimSpace(r.URL.Query().Get("media"))
 	mediaURL := ""
 	isAudio := false
+	clientLocal := s.processingMode.UsesClient() && isHTMX(r) && r.URL.Query().Get("client_local") == "1"
+	if clientLocal {
+		isAudio = r.URL.Query().Get("media_type") == "audio"
+		w.Header().Set("HX-Push-Url", r.URL.RequestURI())
+	}
 	var uploaded *localMedia
-	if validLocalMediaID(mediaRef) {
+	if clientLocal {
+		// The File remains in the browser. Rendering only supplies the editor
+		// shell that app.js hydrates with its object URL after the HTMX swap.
+	} else if validLocalMediaID(mediaRef) {
 		media, err := s.media.load(mediaRef)
 		if err != nil {
 			http.NotFound(w, r)
@@ -190,6 +199,7 @@ func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 	data := s.page("MediaFlow – Cortar")
 	data.MediaURL = mediaURL
 	data.IsAudio = isAudio
+	data.ClientLocal = clientLocal
 	data.LocalMedia = uploaded
 	if uploaded != nil {
 		data.MediaSize = uploaded.sizeLabel()
@@ -1480,6 +1490,15 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.processingMode.UsesClient() {
+		writeAPIError(
+			w,
+			http.StatusConflict,
+			"client_upload_not_allowed",
+			"Los archivos locales se procesan dentro del navegador y no se pueden subir al servidor en modo cliente.",
+		)
 		return
 	}
 	// Limit the in-memory portion; file content streams from temp files

@@ -376,6 +376,7 @@ svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-
 .phase-progress i { display: block; width: 0; height: 100%; background: var(--accent); border-radius: inherit; transition: width 200ms; }
 .phase em { font-size: 12px; font-style: normal; color: var(--text-secondary); }
 .progress-file { margin: 24px 0 0; color: var(--text-secondary); font-size: 12px; }
+.export-cancel { margin-top: 20px; }
 .export-result-view { text-align: center; padding: 8px 0; }
 .result-icon { width: 56px; height: 56px; margin: 0 auto 14px; border-radius: 50%; display: grid; place-items: center; }
 .result-icon svg { width: 27px; height: 27px; stroke-width: 2; }

@@ -10,6 +10,10 @@
     lastDownloadFields: null,
     lastDownloadOutput: null,
     localMedia: null,
+    clientLocalSession: null,
+    pendingClientDownload: null,
+    clientExportController: null,
+    clientMediaProcessor: null,
     trim: null,
     processingMode: document.documentElement.dataset.processingMode === 'client' ? 'client' : 'server',
   };
@@ -141,6 +145,24 @@
     window.setTimeout(() => $('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled])', modal)?.focus(), 0);
   }
 
+  function releasePendingClientDownload(delay = 0) {
+    if (!state.pendingClientDownload) return;
+    const { url } = state.pendingClientDownload;
+    state.pendingClientDownload = null;
+    window.setTimeout(() => URL.revokeObjectURL(url), delay);
+  }
+
+  function releaseClientLocalSession() {
+    state.clientExportController?.cancel?.();
+    state.clientExportController = null;
+    state.clientMediaProcessor?.dispose?.();
+    state.clientMediaProcessor = null;
+    releasePendingClientDownload();
+    state.clientLocalSession?.release?.();
+    state.clientLocalSession = null;
+    if (state.localMedia?.clientLocal) state.localMedia = null;
+  }
+
   function closeModal() {
     const backdrop = $('#modalBackdrop');
     if (!backdrop) return;
@@ -148,6 +170,7 @@
     backdrop.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = '';
     $('#exportModal')?.classList.remove('is-processing');
+    releasePendingClientDownload(1000);
   }
 
   function initModalShell() {
@@ -180,9 +203,25 @@
     });
     $('#confirmExportBtn')?.addEventListener('click', confirmExport);
     $('#retryExportBtn')?.addEventListener('click', () => {
-      if (state.exportContext === 'remote' && state.lastDownloadFields) startRemoteExport(state.lastDownloadFields, state.lastDownloadOutput);
+      if (state.exportContext === 'trim' && state.clientExportController?.retry) {
+        state.clientExportController.retry();
+      } else if (state.exportContext === 'remote' && state.lastDownloadFields) {
+        startRemoteExport(state.lastDownloadFields, state.lastDownloadOutput);
+      }
     });
     $('#saveFileBtn')?.addEventListener('click', () => {
+      if (state.pendingClientDownload) {
+        const result = state.pendingClientDownload;
+        const anchor = document.createElement('a');
+        anchor.href = result.url;
+        anchor.download = result.fileName;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        showToast('Archivo guardado');
+        closeModal();
+        return;
+      }
       if (!state.pendingDownloadJob) return;
       const anchor = document.createElement('a');
       anchor.href = `/download/${encodeURIComponent(state.pendingDownloadJob)}`;
@@ -193,6 +232,8 @@
       showToast('Archivo guardado');
       closeModal();
     });
+    $('#cancelExportBtn')?.addEventListener('click', () => state.clientExportController?.cancel?.());
+    $('#confirmDiscardBtn')?.addEventListener('click', releaseClientLocalSession);
   }
 
   function resetExportViews() {
@@ -201,6 +242,7 @@
     $('#exportSuccessView')?.classList.add('is-hidden');
     $('#exportErrorView')?.classList.add('is-hidden');
     $('#exportModal')?.classList.remove('is-processing');
+    $('#cancelExportBtn')?.classList.add('is-hidden');
   }
 
   function updateExportKindUI() {
@@ -683,7 +725,7 @@
       let estimatedBytes = output === 'original' ? media.sizeBytes : 0;
       let approximate = false;
       if (output !== 'original' && media.durationSeconds > 0) {
-        const bitrate = output === 'mp3' ? 192 : 128;
+        const bitrate = { mp3: 192, m4a: 160, opus: 128 }[output] || 128;
         estimatedBytes = (bitrate * 1000 * media.durationSeconds) / 8;
         approximate = true;
       }
@@ -732,6 +774,7 @@
   function openExport(context) {
     state.exportContext = context;
     state.pendingDownloadJob = null;
+    releasePendingClientDownload();
     resetExportViews();
     const remote = context === 'remote';
     const local = context === 'trim' && Boolean(state.localMedia);
@@ -741,6 +784,11 @@
     $('#advancedOptions')?.classList.add('is-hidden');
     $('#advancedToggle')?.setAttribute('aria-expanded', 'false');
     $('#trimProgressNote')?.classList.toggle('is-hidden', remote);
+    if (!remote && $('#trimProgressNote span')) {
+      $('#trimProgressNote span').textContent = state.processingMode === 'client' && state.localMedia?.clientLocal
+        ? 'El archivo se procesará en este navegador y no se enviará al servidor.'
+        : 'El recorte actual no publica progreso por fases. La descarga comenzará cuando ffmpeg termine.';
+    }
     if (remote) {
       populateRemoteExport();
     } else if (local) {
@@ -790,6 +838,9 @@
     $('#exportSuccessView')?.classList.add('is-hidden');
     $('#exportProgressView')?.classList.remove('is-hidden');
     $('#exportModal')?.classList.add('is-processing');
+    $('#cancelExportBtn')?.classList.add('is-hidden');
+    $('#downloadPhaseLabel').textContent = 'Descargando archivo';
+    $('#processPhaseLabel').textContent = 'Combinando y procesando';
     $('#downloadPhase')?.classList.add('is-active');
     $('#downloadPhase')?.classList.remove('is-done');
     $('#processPhase')?.classList.remove('is-active', 'is-done');
@@ -824,10 +875,111 @@
     }
   }
 
+  function setClientExportPhase(phase, message = '') {
+    const loading = ['loading', 'loaded', 'preparing', 'waiting-cleanup'].includes(phase);
+    const processing = ['processing', 'reading', 'creating-blob', 'done'].includes(phase);
+    $('#downloadPhase')?.classList.toggle('is-active', loading);
+    $('#downloadPhase')?.classList.toggle('is-done', processing);
+    $('#processPhase')?.classList.toggle('is-active', processing && phase !== 'done');
+    $('#processPhase')?.classList.toggle('is-done', phase === 'done');
+    if (message) {
+      if (loading) $('#downloadPhaseLabel').textContent = message;
+      else $('#processPhaseLabel').textContent = message;
+    }
+  }
+
+  async function startClientTrimExport(request) {
+    const session = state.clientLocalSession;
+    if (!session?.file) {
+      showToast('El archivo local ya no está disponible en esta pestaña.', 'error');
+      return;
+    }
+
+    releasePendingClientDownload();
+    $('#exportOptionsView')?.classList.add('is-hidden');
+    $('#exportErrorView')?.classList.add('is-hidden');
+    $('#exportSuccessView')?.classList.add('is-hidden');
+    $('#exportProgressView')?.classList.remove('is-hidden');
+    $('#exportModal')?.classList.add('is-processing');
+    $('#cancelExportBtn')?.classList.remove('is-hidden');
+    $('#downloadPhaseLabel').textContent = 'Cargando motor multimedia';
+    $('#processPhaseLabel').textContent = 'Procesando en este navegador';
+    $('#exportProgressFill').style.width = '0%';
+    $('#exportProgressPercent').textContent = '0 %';
+    $('#progressFileName').textContent = session.metadata.originalName;
+    setClientExportPhase('loading');
+
+    let processor = null;
+    let cancelled = false;
+    const controller = {
+      cancel() {
+        cancelled = true;
+        processor?.cancel();
+      },
+      retry: () => startClientTrimExport(request),
+    };
+    state.clientExportController = controller;
+
+    const output = request.output || 'original';
+    const operation = output === 'original' ? 'fast-cut' : 'audio-convert';
+    const audioCodec = { m4a: 'aac', mp3: 'mp3', opus: 'opus' }[output] || 'aac';
+
+    try {
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js'));
+      state.clientMediaProcessor = processor;
+      if (cancelled) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
+      const result = await processor.process({
+        input: session.file,
+        operation,
+        mode: 'single',
+        requestedFormat: output === 'original' ? session.metadata.container : output,
+        duration: request.duration,
+        start: request.start,
+        end: request.end,
+        audioCodec,
+        inputVideoCodec: session.metadata.videoCodec,
+        inputAudioCodec: session.metadata.audioCodec,
+        inputContainer: session.metadata.container,
+        onProgress: ({ progress }) => {
+          const percent = clamp((Number(progress) || 0) * 100, 0, 100);
+          $('#exportProgressFill').style.width = `${percent}%`;
+          $('#exportProgressPercent').textContent = `${Math.round(percent)} %`;
+        },
+        onStatus: ({ phase, message }) => setClientExportPhase(phase, message),
+      });
+      const url = URL.createObjectURL(result.blob);
+      state.pendingClientDownload = { url, fileName: result.fileName, blob: result.blob };
+      state.clientExportController = null;
+      setClientExportPhase('done', 'Archivo listo');
+      $('#exportProgressFill').style.width = '100%';
+      $('#exportProgressPercent').textContent = '100 %';
+      $('#exportProgressView')?.classList.add('is-hidden');
+      $('#exportSuccessView')?.classList.remove('is-hidden');
+      $('#exportModal')?.classList.remove('is-processing');
+      $('#cancelExportBtn')?.classList.add('is-hidden');
+      $('#successFileName').textContent = result.fileName;
+      $('#saveFileBtn')?.focus();
+    } catch (error) {
+      const wasCancelled = cancelled || error?.code === 'cancelled';
+      state.clientExportController = {
+        cancel() {},
+        retry: () => startClientTrimExport(request),
+      };
+      $('#exportProgressView')?.classList.add('is-hidden');
+      $('#exportErrorView')?.classList.remove('is-hidden');
+      $('#exportModal')?.classList.remove('is-processing');
+      $('#cancelExportBtn')?.classList.add('is-hidden');
+      $('#exportErrorText').textContent = wasCancelled
+        ? 'La exportación se ha cancelado. El archivo original sigue en esta pestaña.'
+        : (error?.message || 'No se pudo procesar el archivo en este navegador.');
+    }
+  }
+
   function confirmExport() {
     if (state.exportContext === 'trim') {
       const output = state.localMedia ? ($('#formatSelect')?.value || 'original') : '';
       if (!state.trim?.submitTrim(output)) return;
+      if (state.processingMode === 'client') return;
       closeModal();
       showToast('Preparando el recorte. La descarga comenzará al terminar.');
       return;
@@ -884,7 +1036,35 @@
     return ['mp4', 'webm', 'mp3', 'wav', 'm4a'].includes(ext);
   }
 
-  function uploadLocalFile(file) {
+  async function openClientLocalEditor(file) {
+    $('#uploadProgressLabel')?.classList.remove('is-hidden');
+    $('#uploadProgressLabel').textContent = `Analizando ${file.name} en este navegador…`;
+    let session = null;
+    try {
+      const { createLocalMediaSession } = await import('/static/js/local-media-session.js');
+      session = await createLocalMediaSession(file);
+      releaseClientLocalSession();
+      state.clientLocalSession = session;
+      state.localMedia = session.metadata;
+      $('#uploadProgressLabel').textContent = 'Abriendo el área de trabajo…';
+      const params = new URLSearchParams({
+        client_local: '1',
+        media_type: session.metadata.mediaType,
+      });
+      await window.htmx.ajax('GET', `/trim?${params}`, {
+        target: '#appMain',
+        swap: 'innerHTML',
+      });
+    } catch (error) {
+      session?.release?.();
+      if (state.clientLocalSession === session) releaseClientLocalSession();
+      $('#dropZone')?.classList.add('is-error');
+      $('#dropZoneError').textContent = error?.message || 'No se pudo abrir el archivo en este navegador.';
+      $('#uploadProgressLabel')?.classList.add('is-hidden');
+    }
+  }
+
+  async function uploadLocalFile(file) {
     if (!file) return;
     if (!acceptedLocalFile(file)) {
       $('#dropZone')?.classList.add('is-error');
@@ -893,6 +1073,10 @@
     }
     $('#dropZone')?.classList.remove('is-error');
     $('#dropZoneError').textContent = '';
+    if (state.processingMode === 'client') {
+      await openClientLocalEditor(file);
+      return;
+    }
     $('#uploadProgressLabel')?.classList.remove('is-hidden');
     $('#uploadProgressLabel').textContent = `Subiendo ${file.name} · 0 %`;
     const data = new FormData();
@@ -970,7 +1154,10 @@
 
   function initHome() {
     const home = $('#homeFlow');
-    if (!home || home.dataset.wired) return;
+    if (!home) return;
+    $('#newJobBtn')?.classList.add('is-hidden');
+    state.trim = null;
+    if (home.dataset.wired) return;
     home.dataset.wired = 'true';
     const input = $('#urlInput');
     const clearButton = $('#clearUrlBtn');
@@ -1111,9 +1298,18 @@
     workspace.dataset.wired = 'true';
     const player = $('#trimPlayer');
     if (!player) return;
+    const clientLocal = workspace.dataset.clientLocal === 'true';
+    const clientSession = clientLocal ? state.clientLocalSession : null;
+    if (clientLocal && (!clientSession?.file || !clientSession.objectURL)) {
+      showToast('La sesión del archivo local ya no está disponible. Selecciona el archivo de nuevo.', 'error');
+      return;
+    }
     const isAudio = workspace.dataset.audio === 'true';
-    const media = new URLSearchParams(location.search).get('media') || workspace.dataset.mediaUrl.split('/').pop();
-    state.localMedia = workspace.dataset.mediaId ? {
+    const media = clientSession?.file?.name || new URLSearchParams(location.search).get('media') || workspace.dataset.mediaUrl.split('/').pop();
+    state.localMedia = clientSession ? {
+      ...clientSession.metadata,
+      clientLocal: true,
+    } : workspace.dataset.mediaId ? {
       mediaId: workspace.dataset.mediaId,
       originalName: workspace.dataset.originalName || 'Medio preparado',
       sizeBytes: Number(workspace.dataset.sizeBytes) || 0,
@@ -1128,7 +1324,9 @@
       audioCodec: workspace.dataset.audioCodec || '',
       availableOutputs: String(workspace.dataset.availableOutputs || 'original').split(',').filter(Boolean),
     } : null;
+    if (clientSession) player.src = clientSession.objectURL;
     $('#workspaceTitle').textContent = state.localMedia?.originalName || friendlyMediaName(media);
+    $('#newJobBtn')?.classList.remove('is-hidden');
 
     const playerBox = $('#playerBox');
     const waveCanvas = $('#waveCanvas');
@@ -1536,8 +1734,21 @@
 
     function submitTrim(output = '') {
       if (state.processingMode === 'client') {
-        showToast('Este despliegue procesa en el navegador. La exportación cliente se conectará al editor en la siguiente fase.', 'error');
-        return false;
+        if (!state.clientLocalSession?.file) {
+          showToast('La exportación en navegador de medios remotos se conectará en una fase posterior.', 'error');
+          return false;
+        }
+        if (!(duration > 0 && selectionEnd > selectionStart)) {
+          showToast('No hay un rango de corte válido.', 'error');
+          return false;
+        }
+        startClientTrimExport({
+          output: output || 'original',
+          start: selectionStart,
+          end: selectionEnd,
+          duration,
+        });
+        return true;
       }
       if (!(duration > 0 && selectionEnd > selectionStart && media)) {
         showToast('No hay un rango de corte válido.', 'error');
@@ -1607,9 +1818,13 @@
     document.body.dataset.newJobWired = 'true';
     document.addEventListener('click', (event) => {
       const link = event.target.closest('#newJobBtn, #brandHomeLink');
-      if (!link || !$('#trimWorkspace') || !state.trim?.isDirty()) return;
-      event.preventDefault();
-      showModal($('#discardModal'));
+      if (!link || !$('#trimWorkspace')) return;
+      if (state.trim?.isDirty()) {
+        event.preventDefault();
+        showModal($('#discardModal'));
+        return;
+      }
+      releaseClientLocalSession();
     });
   }
 
@@ -1626,4 +1841,5 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initializePage);
   else initializePage();
+  window.addEventListener('beforeunload', releaseClientLocalSession);
 })();

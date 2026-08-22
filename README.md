@@ -20,17 +20,24 @@ evitar mezclar ambos motores silenciosamente. El modo activo se publica en
 `<html data-processing-mode="…">` y, en modo cliente, las páginas reciben las
 cabeceras COOP/COEP necesarias para `SharedArrayBuffer`.
 
-La Fase 1 aporta la configuración, la política de capacidades y el motor WASM
-endurecido, pero todavía no conecta la exportación del editor al navegador. Por
-seguridad, en modo `client` `/api/trim` y las conversiones nativas de audio se
-rechazan con `client_processing_required`; no recurren a la CPU del servidor.
-La integración de archivos locales corresponde a la Fase 2 y la de medios
-remotos a las fases 3 y 4.
+Las Fases 1 y 2 aportan la configuración, la política de capacidades, el motor
+WASM endurecido y el primer flujo real del editor. En modo `client`, un archivo
+local se inspecciona y permanece en la pestaña mediante una URL `blob:`: no se
+llama a `/api/upload`. El recorte rápido, la extracción/conversión de audio, el
+progreso, la cancelación y la descarga del resultado se ejecutan en el
+navegador. Al pulsar **Nuevo** se liberan el archivo, resultados y worker.
+
+Por seguridad, `/api/upload`, `/api/trim` y las conversiones nativas de audio se
+rechazan en modo cliente; no recurren a la CPU del servidor. La integración de
+medios remotos corresponde a las fases 3 y 4. Una recarga completa del editor
+local pierde el `File` deliberadamente y obliga a seleccionarlo de nuevo; la
+aplicación no lo persiste en el servidor, IndexedDB ni OPFS.
 
 En modo cliente, los formatos AV1 de una URL se excluyen antes de elegir la
-calidad. Una subida AV1 al flujo heredado se rechaza tras `ffprobe` con
-`unsupported_input_codec`. H.264 está confirmado; H.265, VP8, VP9 y códecs aún
-desconocidos permanecen marcados como no verificados hasta ampliar la matriz.
+calidad. Los archivos locales MP4/WebM se inspeccionan en el navegador y un AV1
+se rechaza antes de abrir el editor. H.264 está confirmado; H.265, VP8, VP9 y
+códecs aún desconocidos permanecen marcados como no verificados hasta ampliar
+la matriz.
 
 ## Datos de formatos de YouTube
 

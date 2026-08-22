@@ -9,7 +9,7 @@
     <span class="mf-wordmark">Media<span>[Flo]</span>w</span>
   </a>
   <div class="mf-header-actions">
-    <a class="btn secondary new-job-btn{{ if not .MediaURL }} is-hidden{{ end }}" id="newJobBtn" href="/">
+    <a class="btn secondary new-job-btn{{ if not (or .MediaURL .ClientLocal) }} is-hidden{{ end }}" id="newJobBtn" href="/">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
       Nuevo
     </a>
