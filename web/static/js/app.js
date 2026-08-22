@@ -10,6 +10,7 @@
     lastDownloadFields: null,
     lastDownloadOutput: null,
     localMedia: null,
+    remoteSource: null,
     clientLocalSession: null,
     pendingClientDownload: null,
     clientExportController: null,
@@ -163,6 +164,16 @@
     if (state.localMedia?.clientLocal) state.localMedia = null;
   }
 
+  function releaseRemoteSource() {
+    const sourceID = state.remoteSource?.sourceId;
+    state.remoteSource = null;
+    if (!sourceID) return;
+    fetch(`/api/sources/${encodeURIComponent(sourceID)}`, {
+      method: 'DELETE',
+      keepalive: true,
+    }).catch(() => {});
+  }
+
   function closeModal() {
     const backdrop = $('#modalBackdrop');
     if (!backdrop) return;
@@ -233,7 +244,10 @@
       closeModal();
     });
     $('#cancelExportBtn')?.addEventListener('click', () => state.clientExportController?.cancel?.());
-    $('#confirmDiscardBtn')?.addEventListener('click', releaseClientLocalSession);
+    $('#confirmDiscardBtn')?.addEventListener('click', () => {
+      releaseClientLocalSession();
+      releaseRemoteSource();
+    });
   }
 
   function resetExportViews() {
@@ -337,6 +351,9 @@
       width: Number(element.dataset.width) || 0,
       height: Number(element.dataset.height) || 0,
       rejectedFormats: Number(element.dataset.rejectedFormats) || 0,
+      previewJobId: element.dataset.previewJobId || '',
+      previewArtifactId: element.dataset.previewArtifactId || '',
+      expiresAt: element.dataset.expiresAt || '',
     };
   }
 
@@ -820,13 +837,14 @@
 
   async function pollJob(jobID, onUpdate) {
     while (true) {
-      await wait(800);
       const response = await fetch(`/api/progress?id=${encodeURIComponent(jobID)}`, { headers: { Accept: 'application/json' } });
       if (!response.ok) throw new Error('No se pudo consultar el progreso.');
       const job = await response.json();
       onUpdate?.(job);
       if (job.state === 'done') return job;
       if (job.state === 'error') throw new Error(job.message || 'El proceso ha fallado.');
+      if (job.state === 'cancelled') throw new Error(job.message || 'La operación se ha cancelado.');
+      await wait(800);
     }
   }
 
@@ -1024,11 +1042,71 @@
     setURLLoading(false);
     $('#urlInputShell')?.classList.remove('is-error');
     applyMediaMetadata(state.metadata);
+    state.remoteSource = state.processingMode === 'client' ? state.metadata : null;
     $('#sourceScreen')?.classList.add('is-hidden');
     $('#mediaResult')?.classList.remove('is-hidden');
     $('#newJobBtn')?.classList.remove('is-hidden');
     populateEditQualityOptions();
     populateRemoteExport();
+    monitorRemotePreview();
+  }
+
+  function renderRemotePreviewState(job) {
+    const proxy = $('#proxyState');
+    if (!proxy || !job) return;
+    const strong = $('strong', proxy);
+    const small = $('small', proxy);
+    const cancel = $('#cancelPreviewBtn');
+    const terminal = ['done', 'error', 'cancelled'].includes(job.state);
+    proxy.classList.toggle('is-running', !terminal);
+    proxy.classList.toggle('is-error', job.state === 'error' || job.state === 'cancelled');
+    cancel?.classList.toggle('is-hidden', terminal);
+    if (job.state === 'done') {
+      if (strong) strong.textContent = 'Previsualización ligera lista';
+      if (small) small.textContent = 'El editor usará este proxy; la calidad final se elegirá al exportar.';
+      return;
+    }
+    if (job.state === 'error' || job.state === 'cancelled') {
+      if (strong) strong.textContent = job.state === 'cancelled' ? 'Preparación cancelada' : 'No se pudo preparar el medio';
+      if (small) small.textContent = job.message || 'Vuelve a analizar el enlace para reintentar.';
+      return;
+    }
+    const percent = Math.round(clamp(Number(job.percent) || 0, 0, 100));
+    if (strong) strong.textContent = `Preparando previsualización ligera… ${percent} %`;
+    if (small) small.textContent = job.message || 'La descarga continúa en segundo plano.';
+  }
+
+  async function cancelRemoteJob(jobID) {
+    if (!jobID) return null;
+    const response = await fetch(`/api/jobs/${encodeURIComponent(jobID)}`, { method: 'DELETE' });
+    if (!response.ok && response.status !== 404) throw new Error('No se pudo cancelar la preparación.');
+    return response.status === 404 ? null : response.json();
+  }
+
+  async function monitorRemotePreview() {
+    const metadata = state.remoteSource;
+    if (!metadata?.previewJobId) return;
+    const cancel = $('#cancelPreviewBtn');
+    if (cancel && !cancel.dataset.wired) {
+      cancel.dataset.wired = 'true';
+      cancel.addEventListener('click', async () => {
+        cancel.disabled = true;
+        try {
+          const job = await cancelRemoteJob(metadata.previewJobId);
+          if (job) renderRemotePreviewState(job);
+        } catch (error) {
+          showToast(error.message, 'error');
+        } finally {
+          cancel.disabled = false;
+        }
+      });
+    }
+    try {
+      const job = await pollJob(metadata.previewJobId, renderRemotePreviewState);
+      renderRemotePreviewState(job);
+    } catch (error) {
+      renderRemotePreviewState({ state: 'error', message: error.message });
+    }
   }
 
   function acceptedLocalFile(file) {
@@ -1119,6 +1197,14 @@
       buttons.forEach((button) => { button.disabled = true; });
       proxy?.classList.add('is-running');
       proxy?.classList.remove('is-error');
+      if (state.processingMode === 'client' && state.remoteSource?.sourceId && state.remoteSource?.previewJobId) {
+        const params = new URLSearchParams({
+          source: state.remoteSource.sourceId,
+          media_type: kind,
+        });
+        location.assign(`/trim?${params}`);
+        return;
+      }
       const preferredFormatID = kind === 'audio'
         ? $('#mediaAudioQualitySelect')?.value
         : $('#mediaVideoQualitySelect')?.value;
@@ -1300,12 +1386,23 @@
     if (!player) return;
     const clientLocal = workspace.dataset.clientLocal === 'true';
     const clientSession = clientLocal ? state.clientLocalSession : null;
+    const remoteSourceID = workspace.dataset.remoteSourceId || '';
+    const remoteJobID = workspace.dataset.remoteJobId || '';
+    const remoteSource = remoteSourceID ? {
+      sourceId: remoteSourceID,
+      previewJobId: remoteJobID,
+      previewArtifactId: workspace.dataset.remoteArtifactId || '',
+      title: workspace.dataset.remoteTitle || 'Medio remoto',
+      durationSeconds: Number(workspace.dataset.remoteDurationSeconds) || 0,
+      expiresAt: workspace.dataset.remoteExpiresAt || '',
+    } : null;
+    if (remoteSource) state.remoteSource = remoteSource;
     if (clientLocal && (!clientSession?.file || !clientSession.objectURL)) {
       showToast('La sesión del archivo local ya no está disponible. Selecciona el archivo de nuevo.', 'error');
       return;
     }
     const isAudio = workspace.dataset.audio === 'true';
-    const media = clientSession?.file?.name || new URLSearchParams(location.search).get('media') || workspace.dataset.mediaUrl.split('/').pop();
+    const media = clientSession?.file?.name || remoteSource?.title || new URLSearchParams(location.search).get('media') || workspace.dataset.mediaUrl.split('/').pop();
     state.localMedia = clientSession ? {
       ...clientSession.metadata,
       clientLocal: true,
@@ -1325,7 +1422,7 @@
       availableOutputs: String(workspace.dataset.availableOutputs || 'original').split(',').filter(Boolean),
     } : null;
     if (clientSession) player.src = clientSession.objectURL;
-    $('#workspaceTitle').textContent = state.localMedia?.originalName || friendlyMediaName(media);
+    $('#workspaceTitle').textContent = state.localMedia?.originalName || remoteSource?.title || friendlyMediaName(media);
     $('#newJobBtn')?.classList.remove('is-hidden');
 
     const playerBox = $('#playerBox');
@@ -1503,12 +1600,14 @@
       async function decode() {
         if (decoded) return decoded;
         if (loading) return loading;
+        const source = player.currentSrc || player.src;
+        if (!source) return null;
         loading = (async () => {
           try {
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (!AudioContextClass) return null;
             const context = new AudioContextClass();
-            const response = await fetch(player.currentSrc || player.src, { credentials: 'same-origin' });
+            const response = await fetch(source, { credentials: 'same-origin' });
             const buffer = await response.arrayBuffer();
             decoded = await context.decodeAudioData(buffer.slice(0));
             await context.close();
@@ -1613,6 +1712,13 @@
         updateSelectionUI();
       }
 
+      function reload() {
+        decoded = null;
+        loading = null;
+        reset();
+        draw();
+      }
+
       waveCanvas.addEventListener('wheel', (event) => {
         event.preventDefault();
         const rect = waveCanvas.getBoundingClientRect();
@@ -1650,7 +1756,7 @@
       waveCanvas.addEventListener('pointercancel', () => { pointer = null; });
       document.addEventListener('mediaflow:themechange', draw);
       new ResizeObserver(() => { draw(); updateSelectionUI(); }).observe(playerBox);
-      return { draw, reset, zoomAt, timeToX, xToTime };
+      return { draw, reset, reload, zoomAt, timeToX, xToTime };
     }
 
     waveform = setupWaveform();
@@ -1658,6 +1764,46 @@
     bindHandle(handleEnd, timeline, 'end');
     bindHandle(waveHandleStart, waveCanvas, 'start', (x) => waveform.xToTime(x));
     bindHandle(waveHandleEnd, waveCanvas, 'end', (x) => waveform.xToTime(x));
+
+    async function hydrateRemotePreview() {
+      if (!remoteSource || player.getAttribute('src')) return;
+      const status = $('#remotePreviewStatus');
+      const title = $('#remotePreviewTitle');
+      const message = $('#remotePreviewMessage');
+      const cancel = $('#cancelRemotePreviewBtn');
+      if (cancel && !cancel.dataset.wired) {
+        cancel.dataset.wired = 'true';
+        cancel.addEventListener('click', async () => {
+          cancel.disabled = true;
+          try {
+            await cancelRemoteJob(remoteJobID);
+          } catch (error) {
+            showToast(error.message, 'error');
+            cancel.disabled = false;
+          }
+        });
+      }
+      try {
+        const job = await pollJob(remoteJobID, (progressJob) => {
+          const percent = Math.round(clamp(Number(progressJob.percent) || 0, 0, 100));
+          if (title) title.textContent = `Preparando previsualización ligera… ${percent} %`;
+          if (message) message.textContent = progressJob.message || 'La descarga continúa en segundo plano.';
+        });
+        const artifactURL = job.artifacts?.[0]?.url || job.mediaUrl;
+        if (!artifactURL) throw new Error('El backend no devolvió el artefacto de previsualización.');
+        workspace.dataset.mediaUrl = artifactURL;
+        player.src = artifactURL;
+        player.load();
+        $('#transportControls')?.classList.remove('is-disabled');
+        $('#cutControls')?.classList.remove('is-disabled');
+        status?.classList.add('is-hidden');
+      } catch (error) {
+        status?.classList.add('is-error');
+        if (title) title.textContent = 'No se pudo preparar la previsualización';
+        if (message) message.textContent = error.message || 'Vuelve a analizar el enlace para reintentar.';
+        if (cancel) cancel.classList.add('is-hidden');
+      }
+    }
 
     timeline.addEventListener('click', seekTimeline);
     timeline.addEventListener('keydown', (event) => {
@@ -1806,11 +1952,13 @@
       $('#totalTime').textContent = secondsToClock(duration);
       $('#waveRangeStart') && ($('#waveRangeStart').textContent = secondsToClock(0, true));
       $('#waveRangeEnd') && ($('#waveRangeEnd').textContent = secondsToClock(duration, true));
-      waveform?.reset();
+      if (waveform?.reload) waveform.reload();
+      else waveform?.reset();
       updateSelectionUI();
       updatePlaybackUI();
     });
     if (player.readyState >= 1) player.dispatchEvent(new Event('loadedmetadata'));
+    hydrateRemotePreview();
   }
 
   function initNewJobLinks() {
@@ -1818,13 +1966,14 @@
     document.body.dataset.newJobWired = 'true';
     document.addEventListener('click', (event) => {
       const link = event.target.closest('#newJobBtn, #brandHomeLink');
-      if (!link || !$('#trimWorkspace')) return;
-      if (state.trim?.isDirty()) {
+      if (!link) return;
+      if ($('#trimWorkspace') && state.trim?.isDirty()) {
         event.preventDefault();
         showModal($('#discardModal'));
         return;
       }
       releaseClientLocalSession();
+      releaseRemoteSource();
     });
   }
 

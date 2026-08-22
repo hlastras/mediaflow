@@ -57,7 +57,12 @@
         </div>
         <div class="proxy-state" id="proxyState">
           <span class="status-dot"></span>
-          <div><strong>Previsualización bajo demanda</strong><small>El proxy ligero en segundo plano requiere soporte adicional del backend.</small></div>
+          {{ if eq .ProcessingMode "client" }}
+            <div><strong>Preparando previsualización ligera</strong><small>Podrás abrir el editor mientras continúa la descarga.</small></div>
+            <button class="btn ghost proxy-cancel is-hidden" id="cancelPreviewBtn" type="button">Cancelar</button>
+          {{ else }}
+            <div><strong>Previsualización bajo demanda</strong><small>Se preparará la calidad seleccionada al abrir el editor.</small></div>
+          {{ end }}
         </div>
         <div class="media-quality-options" id="mediaQualityOptions">
           <div class="media-quality-field" id="videoQualityField">
@@ -126,6 +131,9 @@
   data-source-name="{{ .Metadata.SourceName }}"
   data-width="{{ .Metadata.Width }}"
   data-height="{{ .Metadata.Height }}"
+  data-preview-job-id="{{ .Metadata.PreviewJobID }}"
+  data-preview-artifact-id="{{ .Metadata.PreviewArtifactID }}"
+  data-expires-at="{{ .Metadata.ExpiresAt.Format "2006-01-02T15:04:05Z07:00" }}"
   data-rejected-formats="{{ .RejectedFormats }}"><td colspan="13"></td></tr>
 {{ range .OutputOptions }}
 <tr hidden data-output-option

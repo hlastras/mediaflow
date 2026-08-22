@@ -4,7 +4,7 @@
 
 **Fecha:** 22/08/2026
 
-**Estado:** Fases 0, 1 y 2 implementadas; Fase 3 es el siguiente trabajo
+**Estado:** Fases 0, 1, 2 y 3 implementadas; Fase 4 es el siguiente trabajo
 
 **Alcance:** recorte, conversión de formato/códec y futura incrustación de subtítulos. La generación y traducción de subtítulos siguen fuera de esta fase.
 
@@ -52,8 +52,16 @@ metadatos y URL de objeto en una sesión privada de la pestaña, reutiliza la
 waveform, zoom y controles actuales, y exporta mediante FFmpeg WASM con
 progreso, cancelación, reintento y descarga `blob:`. Los recortes conservando el
 formato usan copia de streams; un audio también puede convertirse a MP3,
-M4A/AAC u Opus. **Nuevo** libera la sesión y el resultado. El flujo remoto sigue
-bloqueado hasta las fases 3 y 4.
+M4A/AAC u Opus. **Nuevo** libera la sesión y el resultado.
+
+La Fase 3 conecta las fuentes remotas en modo cliente. Tras analizar una URL el
+backend crea un `sourceId`, persiste la sesión y prepara automáticamente un
+proxy ligero 360p/480p sin recodificación. P2 y P3 consultan el mismo trabajo
+cancelable, por lo que el editor puede abrirse mientras continúa la descarga.
+El resultado se publica como artefacto opaco con `HEAD`/`Range`, nunca mediante
+su ruta física ni una URL arbitraria. Las sesiones sobreviven a reinicios,
+caducan por TTL y comparten una cuota de staging con recolección periódica. La
+exportación del medio remoto con WASM continúa bloqueada hasta la Fase 4.
 
 ## 1. Decisión propuesta
 
@@ -407,6 +415,17 @@ archivo.
 - Aplicar TTL, cuota de staging y recolección periódica.
 - Evitar que MediaFlow se convierta en un proxy HTTP abierto.
 
+**Resultado:** implementado. `/api/formats` crea la sesión y arranca un trabajo
+de proxy; `/api/jobs/:id` permite consultar y cancelar; `/api/sources/:id`
+expone únicamente metadatos seguros; y
+`/api/artifacts/:artifactId/content` entrega el fichero con longitud, MIME,
+`HEAD` y rangos de bytes. Los manifiestos se guardan con permisos privados bajo
+el staging configurable. Los trabajos interrumpidos por un reinicio se marcan
+como error recuperable, mientras que los artefactos terminados siguen
+disponibles hasta `expiresAt`. El endpoint de materializaciones solo devuelve
+por ahora el propósito `preview`; `export` responde con un error tipado hasta la
+Fase 4.
+
 ### Fase 4 — Exportación remota en navegador
 
 - Al confirmar exportación, pedir al backend los artefactos del formato elegido.
@@ -501,8 +520,8 @@ Cuando exista el servicio de transcripción/traducción:
 ## 13. Orden inmediato recomendado
 
 1. Probar el flujo local completo en un segundo navegador/equipo.
-2. Empezar la Fase 3 con la identidad estable de fuente y sus artefactos.
-3. Preparar un proxy ligero remoto y servirlo con `Range` sin recodificar.
+2. Probar el proxy remoto y `Range` en un segundo navegador/equipo.
+3. Implementar la Fase 4: materialización de origen y exportación remota en WASM.
 4. Conservar el modo servidor sin mezclarlo silenciosamente con el cliente.
 
 ## 14. Referencias técnicas

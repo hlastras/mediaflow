@@ -20,18 +20,39 @@ evitar mezclar ambos motores silenciosamente. El modo activo se publica en
 `<html data-processing-mode="…">` y, en modo cliente, las páginas reciben las
 cabeceras COOP/COEP necesarias para `SharedArrayBuffer`.
 
-Las Fases 1 y 2 aportan la configuración, la política de capacidades, el motor
-WASM endurecido y el primer flujo real del editor. En modo `client`, un archivo
+Las Fases 1, 2 y 3 aportan la configuración, la política de capacidades, el motor
+WASM endurecido y los flujos local y de previsualización remota. En modo `client`, un archivo
 local se inspecciona y permanece en la pestaña mediante una URL `blob:`: no se
 llama a `/api/upload`. El recorte rápido, la extracción/conversión de audio, el
 progreso, la cancelación y la descarga del resultado se ejecutan en el
 navegador. Al pulsar **Nuevo** se liberan el archivo, resultados y worker.
 
 Por seguridad, `/api/upload`, `/api/trim` y las conversiones nativas de audio se
-rechazan en modo cliente; no recurren a la CPU del servidor. La integración de
-medios remotos corresponde a las fases 3 y 4. Una recarga completa del editor
+rechazan en modo cliente; no recurren a la CPU del servidor. Una recarga completa del editor
 local pierde el `File` deliberadamente y obliga a seleccionarlo de nuevo; la
 aplicación no lo persiste en el servidor, IndexedDB ni OPFS.
+
+Para una URL remota, el análisis crea una sesión persistente y comienza a
+descargar automáticamente un proxy ligero. **Editar vídeo** y **Editar audio**
+abren P3 sin iniciar otra descarga y pueden mostrar el progreso allí hasta que
+el mismo artefacto esté listo. Los artefactos usan IDs opacos y se sirven con
+`HEAD` y `Range`; pulsar **Nuevo** cancela/descarta la sesión. La exportación
+remota en FFmpeg WASM corresponde todavía a la Fase 4.
+
+El staging remoto se puede ajustar con estas variables:
+
+```bash
+MEDIAFLOW_STAGING_DIR=/ruta/privada/mediaflow
+MEDIAFLOW_REMOTE_TTL=2h
+MEDIAFLOW_STAGING_MAX_BYTES=4294967296
+MEDIAFLOW_REMOTE_ARTIFACT_MAX_BYTES=2147483648
+MEDIAFLOW_REMOTE_MAX_JOBS=2
+MEDIAFLOW_REMOTE_CLEANUP_INTERVAL=5m
+```
+
+Los límites de tamaño se expresan en bytes. Por defecto, las sesiones caducan
+en 2 horas, la cuota total es de 4 GiB, cada artefacto puede ocupar hasta 2 GiB
+y se permiten dos preparaciones simultáneas.
 
 En modo cliente, los formatos AV1 de una URL se excluyen antes de elegir la
 calidad. Los archivos locales MP4/WebM se inspeccionan en el navegador y un AV1

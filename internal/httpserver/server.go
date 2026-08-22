@@ -28,9 +28,13 @@ type Server struct {
 	staticFS       http.Handler
 	jobs           *jobStore
 	media          *localMediaStore
+	remote         *remoteSourceStore
+	remoteRunner   remoteDownloadRunner
+	remoteSlots    chan struct{}
 	probeFile      func(context.Context, string, string) (uploadedMediaProbe, error)
 	ffmpegLab      bool
 	processingMode ProcessingMode
+	stagingDir     string
 }
 
 func NewServer() *Server {
@@ -45,6 +49,25 @@ func NewServerWithConfig(config RuntimeConfig) *Server {
 	if !config.ProcessingMode.Valid() {
 		panic("invalid MediaFlow processing mode")
 	}
+	defaults := DefaultRuntimeConfig()
+	if strings.TrimSpace(config.StagingDir) == "" {
+		config.StagingDir = defaults.StagingDir
+	}
+	if config.RemoteTTL <= 0 {
+		config.RemoteTTL = defaults.RemoteTTL
+	}
+	if config.StagingMaxBytes <= 0 {
+		config.StagingMaxBytes = defaults.StagingMaxBytes
+	}
+	if config.RemoteArtifactMaxBytes <= 0 {
+		config.RemoteArtifactMaxBytes = defaults.RemoteArtifactMaxBytes
+	}
+	if config.RemoteMaxJobs <= 0 {
+		config.RemoteMaxJobs = defaults.RemoteMaxJobs
+	}
+	if config.RemoteCleanupInterval <= 0 {
+		config.RemoteCleanupInterval = defaults.RemoteCleanupInterval
+	}
 	s := &Server{mux: http.NewServeMux()}
 
 	// Templates on disk
@@ -56,7 +79,24 @@ func NewServerWithConfig(config RuntimeConfig) *Server {
 
 	// Jobs store
 	s.jobs = newJobStore()
-	s.media = newLocalMediaStore(stagingRoot())
+	s.stagingDir = config.StagingDir
+	s.media = newLocalMediaStore(config.StagingDir)
+	remote, err := newRemoteSourceStore(config)
+	if err != nil {
+		panic(fmt.Sprintf("remote staging: %v", err))
+	}
+	s.remote = remote
+	s.remoteRunner = runRemoteYtDlp
+	s.remoteSlots = make(chan struct{}, config.RemoteMaxJobs)
+	if recovered, err := remote.loadJobs(time.Now()); err != nil {
+		log.Printf("remote jobs recovery: %v", err)
+	} else {
+		for index := range recovered {
+			job := recovered[index]
+			s.jobs.set(&job)
+		}
+	}
+	remote.startCollector()
 	s.probeFile = probeUploadedMedia
 	s.ffmpegLab = envEnabled("MEDIAFLOW_FFMPEG_LAB")
 	s.processingMode = config.ProcessingMode
@@ -82,6 +122,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/stage", s.handleStage)
 	s.mux.HandleFunc("/api/stage/start", s.handleStageStart)
 	s.mux.HandleFunc("/api/progress", s.handleProgress)
+	s.mux.HandleFunc("/api/jobs/", s.handleRemoteJob)
+	s.mux.HandleFunc("/api/sources/", s.handleRemoteSource)
+	s.mux.HandleFunc("/api/artifacts/", s.handleRemoteArtifact)
 	s.mux.HandleFunc("/api/trim", s.handleTrimCut)
 	s.mux.HandleFunc("/media/", s.handleMedia)
 }
@@ -117,6 +160,8 @@ type pageData struct {
 	IsAudio          bool
 	ClientLocal      bool
 	LocalMedia       *localMedia
+	RemoteSource     *remoteSourceManifest
+	RemoteJob        *jobStatus
 	MediaSize        string
 	AvailableOutputs string
 	FFmpegLab        bool
@@ -170,6 +215,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 	t := s.templates["trim"]
 	mediaRef := strings.TrimSpace(r.URL.Query().Get("media"))
+	sourceRef := strings.TrimSpace(r.URL.Query().Get("source"))
 	mediaURL := ""
 	isAudio := false
 	clientLocal := s.processingMode.UsesClient() && isHTMX(r) && r.URL.Query().Get("client_local") == "1"
@@ -178,9 +224,25 @@ func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("HX-Push-Url", r.URL.RequestURI())
 	}
 	var uploaded *localMedia
+	var remoteSource *remoteSourceManifest
+	var remoteJob *jobStatus
 	if clientLocal {
 		// The File remains in the browser. Rendering only supplies the editor
 		// shell that app.js hydrates with its object URL after the HTMX swap.
+	} else if s.processingMode.UsesClient() && validOpaqueID(sourceRef, "src_") {
+		source, err := s.remote.loadSource(sourceRef)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		remoteSource = &source
+		isAudio = r.URL.Query().Get("media_type") == "audio" || source.MediaType == "audio"
+		if job, ok := s.jobs.get(source.PreviewJobID); ok {
+			remoteJob = job
+		}
+		if artifact, err := s.remote.loadArtifact(source.PreviewArtifactID); err == nil && artifact.State == "ready" {
+			mediaURL = artifact.contentURL()
+		}
 	} else if validLocalMediaID(mediaRef) {
 		media, err := s.media.load(mediaRef)
 		if err != nil {
@@ -201,6 +263,8 @@ func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 	data.IsAudio = isAudio
 	data.ClientLocal = clientLocal
 	data.LocalMedia = uploaded
+	data.RemoteSource = remoteSource
+	data.RemoteJob = remoteJob
 	if uploaded != nil {
 		data.MediaSize = uploaded.sizeLabel()
 		data.AvailableOutputs = uploaded.availableOutputsValue()
@@ -341,14 +405,17 @@ type formatsViewData struct {
 }
 
 type mediaMetadataVM struct {
-	SourceID        string
-	Title           string
-	ThumbnailURL    string
-	DurationSeconds float64
-	MediaType       string
-	SourceName      string
-	Width           int
-	Height          int
+	SourceID          string
+	Title             string
+	ThumbnailURL      string
+	DurationSeconds   float64
+	MediaType         string
+	SourceName        string
+	Width             int
+	Height            int
+	PreviewJobID      string
+	PreviewArtifactID string
+	ExpiresAt         time.Time
 }
 
 // hasFormatWarnings checks if stderr contains warnings about missing formats
@@ -436,7 +503,7 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
-	log.Printf("/api/formats start url=%q", url)
+	log.Printf("/api/formats start source=%q", safeURLForLog(url))
 
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
@@ -444,7 +511,7 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("yt-dlp error after retries: %v", err)
 		http.Error(w, "No se pudo obtener formatos", http.StatusBadRequest)
-		log.Printf("/api/formats fail url=%q dur=%s", url, time.Since(start))
+		log.Printf("/api/formats fail source=%q dur=%s", safeURLForLog(url), time.Since(start))
 		return
 	}
 
@@ -513,6 +580,18 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 	// Compute best selections for convenience in UI
 	bestAudio, bestVideo := computeBestIDs(sorted)
 	outputOptions := buildOutputCatalog(sorted, metadata.DurationSeconds)
+	if s.processingMode.UsesClient() {
+		source, err := s.createRemoteSource(url, metadata, sorted, outputOptions)
+		if err != nil {
+			log.Printf("remote source create: %v", err)
+			http.Error(w, "No se pudo preparar una previsualización compatible: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		metadata.SourceID = source.ID
+		metadata.PreviewJobID = source.PreviewJobID
+		metadata.PreviewArtifactID = source.PreviewArtifactID
+		metadata.ExpiresAt = source.ExpiresAt
+	}
 	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo, Metadata: metadata, OutputOptions: outputOptions, RejectedFormats: rejectedFormats}
 	t := s.templates["home"]
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -522,7 +601,7 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("/api/formats ok url=%q dur=%s formats=%d (raw=%d)", url, time.Since(start), len(sorted), len(vms))
+	log.Printf("/api/formats ok source=%q dur=%s formats=%d (raw=%d)", safeURLForLog(url), time.Since(start), len(sorted), len(vms))
 }
 
 func buildMediaMetadata(result ytDlpResult, requestURL string, formats []formatVM) mediaMetadataVM {
@@ -579,6 +658,21 @@ func safeRemoteImageURL(raw string) string {
 	parsed, err := neturl.Parse(value)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return ""
+	}
+	return value
+}
+
+func safeURLForLog(raw string) string {
+	parsed, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return "invalid-url"
+	}
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	parsed.User = nil
+	value := parsed.String()
+	if len(value) > 180 {
+		value = value[:180] + "…"
 	}
 	return value
 }
@@ -982,7 +1076,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	args := append([]string{"-f", sel}, outputProcessingArgs(container)...)
 	args = append(args, "-o", outPath, url)
-	log.Printf("/api/download yt-dlp %v", args)
+	log.Printf("/api/download selection=%q container=%s", sel, container)
 	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 	// Stream stderr to logs if available (non-fatal if pipe fails)
 	if stderr, err := cmd.StderrPipe(); err == nil {
@@ -1038,7 +1132,7 @@ func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
 	container := selection.Container
 
 	// Prepare output under staging so we can serve it later by id
-	root := stagingRoot()
+	root := s.stagingRootPath()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		log.Printf("download-start mkdir error: %v", err)
 		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
@@ -1081,7 +1175,7 @@ func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
 		container := strings.TrimPrefix(filepath.Ext(dest), ".")
 		args = append(args, outputProcessingArgs(container)...)
 		args = append(args, "-o", dest, url)
-		log.Printf("/api/download/start job=%s selection=%q yt-dlp %q", jobID, selection, args)
+		log.Printf("/api/download/start job=%s selection=%q", jobID, selection)
 		cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 		stdout, _ := cmd.StdoutPipe()
 		stderr, _ := cmd.StderrPipe()
@@ -1168,7 +1262,7 @@ func (s *Server) handleDownloadGet(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	full := filepath.Join(stagingRoot(), name)
+	full := filepath.Join(s.stagingRootPath(), name)
 	f, err := os.Open(full)
 	if err != nil {
 		http.NotFound(w, r)
@@ -1214,7 +1308,7 @@ func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 	sel := selection.formatSelector()
 	container := selection.Container
 
-	root := stagingRoot()
+	root := s.stagingRootPath()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		log.Printf("staging mkdir error: %v", err)
 		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
@@ -1229,7 +1323,7 @@ func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	args := append([]string{"-f", sel}, outputProcessingArgs(container)...)
 	args = append(args, "-o", outPath, url)
-	log.Printf("/api/stage yt-dlp %v", args)
+	log.Printf("/api/stage selection=%q container=%s", sel, container)
 	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 	if stderr, err := cmd.StderrPipe(); err == nil {
 		go io.Copy(logWriter{"yt-dlp"}, stderr)
@@ -1247,22 +1341,29 @@ func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 // --- Background staging job with progress ---
 
 type jobStatus struct {
-	ID        string    `json:"id"`
-	State     string    `json:"state"`   // pending|running|done|error
-	Percent   float64   `json:"percent"` // 0..100
-	Message   string    `json:"message"`
-	FileName  string    `json:"fileName"`
-	MediaURL  string    `json:"mediaUrl"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID         string                     `json:"id"`
+	Operation  string                     `json:"operation,omitempty"`
+	SourceID   string                     `json:"sourceId,omitempty"`
+	ArtifactID string                     `json:"artifactId,omitempty"`
+	State      string                     `json:"state"`   // pending|running|done|error|cancelled
+	Percent    float64                    `json:"percent"` // 0..100
+	Message    string                     `json:"message"`
+	FileName   string                     `json:"fileName"`
+	MediaURL   string                     `json:"mediaUrl"`
+	Artifacts  []remoteArtifactDescriptor `json:"artifacts,omitempty"`
+	CreatedAt  time.Time                  `json:"createdAt,omitempty"`
+	UpdatedAt  time.Time                  `json:"updatedAt"`
+	ExpiresAt  time.Time                  `json:"expiresAt,omitempty"`
 }
 
 type jobStore struct {
-	mu   sync.Mutex
-	jobs map[string]*jobStatus
+	mu      sync.Mutex
+	jobs    map[string]*jobStatus
+	cancels map[string]context.CancelFunc
 }
 
 func newJobStore() *jobStore {
-	return &jobStore{jobs: make(map[string]*jobStatus)}
+	return &jobStore{jobs: make(map[string]*jobStatus), cancels: make(map[string]context.CancelFunc)}
 }
 
 func (js *jobStore) set(j *jobStatus) {
@@ -1281,6 +1382,64 @@ func (js *jobStore) get(id string) (*jobStatus, bool) {
 	// return a shallow copy to avoid races
 	c := *j
 	return &c, true
+}
+
+func (js *jobStore) update(id string, mutate func(*jobStatus)) (*jobStatus, bool) {
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	job, ok := js.jobs[id]
+	if !ok {
+		return nil, false
+	}
+	mutate(job)
+	copy := *job
+	copy.Artifacts = append([]remoteArtifactDescriptor(nil), job.Artifacts...)
+	return &copy, true
+}
+
+func (js *jobStore) registerCancel(id string, cancel context.CancelFunc) bool {
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	if js.cancels == nil {
+		js.cancels = make(map[string]context.CancelFunc)
+	}
+	job, ok := js.jobs[id]
+	if !ok || job.State == "cancelled" {
+		cancel()
+		return false
+	}
+	js.cancels[id] = cancel
+	return true
+}
+
+func (js *jobStore) requestCancel(id string) (*jobStatus, bool) {
+	js.mu.Lock()
+	job, ok := js.jobs[id]
+	if !ok {
+		js.mu.Unlock()
+		return nil, false
+	}
+	if job.State == "done" || job.State == "error" || job.State == "cancelled" {
+		copy := *job
+		js.mu.Unlock()
+		return &copy, true
+	}
+	job.State = "cancelled"
+	job.Message = "Preparación cancelada por el usuario."
+	job.UpdatedAt = time.Now()
+	cancel := js.cancels[id]
+	copy := *job
+	js.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return &copy, true
+}
+
+func (js *jobStore) clearCancel(id string) {
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	delete(js.cancels, id)
 }
 
 // handleStageStart starts a yt-dlp job that reports progress lines as JSON via --progress-template.
@@ -1311,7 +1470,7 @@ func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 	container := selection.Container
 
 	// Prepare paths
-	root := stagingRoot()
+	root := s.stagingRootPath()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		log.Printf("staging mkdir error: %v", err)
 		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
@@ -1356,7 +1515,7 @@ func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 		container := strings.TrimPrefix(filepath.Ext(dest), ".")
 		args = append(args, outputProcessingArgs(container)...)
 		args = append(args, "-o", dest, url)
-		log.Printf("/api/stage/start job=%s selection=%q yt-dlp %q", jobID, selection, args)
+		log.Printf("/api/stage/start job=%s selection=%q", jobID, selection)
 		cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 		stdout, _ := cmd.StdoutPipe()
 		stderr, _ := cmd.StderrPipe()
@@ -1614,6 +1773,13 @@ func stagingRoot() string {
 	return filepath.Join(os.TempDir(), "mediaflow-staging")
 }
 
+func (s *Server) stagingRootPath() string {
+	if s != nil && strings.TrimSpace(s.stagingDir) != "" {
+		return s.stagingDir
+	}
+	return stagingRoot()
+}
+
 func newID() string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -1748,7 +1914,7 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 		if requestedOutput == "" {
 			container = "mp4"
 		}
-		inPath = filepath.Join(stagingRoot(), mediaRef)
+		inPath = filepath.Join(s.stagingRootPath(), mediaRef)
 		inputIsAudio = isAudioExt(strings.TrimPrefix(filepath.Ext(mediaRef), "."))
 	}
 	if !allowedTrimContainer(container) {

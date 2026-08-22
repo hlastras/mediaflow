@@ -1,0 +1,656 @@
+package httpserver
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const remoteManifestVersion = 1
+
+type remotePreviewPlan struct {
+	FormatID      string `json:"formatId,omitempty"`
+	VideoID       string `json:"videoId,omitempty"`
+	AudioID       string `json:"audioId,omitempty"`
+	Container     string `json:"container"`
+	MIMEType      string `json:"mimeType"`
+	VideoCodec    string `json:"videoCodec,omitempty"`
+	AudioCodec    string `json:"audioCodec,omitempty"`
+	EstimatedSize int64  `json:"estimatedSize,omitempty"`
+	NeedsMerge    bool   `json:"needsMerge,omitempty"`
+}
+
+func (p remotePreviewPlan) selector() string {
+	if p.FormatID != "" {
+		return p.FormatID
+	}
+	if p.VideoID != "" && p.AudioID != "" {
+		return p.VideoID + "+" + p.AudioID
+	}
+	return p.VideoID
+}
+
+type remoteSourceManifest struct {
+	Version           int               `json:"version"`
+	ID                string            `json:"id"`
+	SourceURL         string            `json:"sourceUrl"`
+	Title             string            `json:"title"`
+	DurationSeconds   float64           `json:"durationSeconds"`
+	MediaType         string            `json:"mediaType"`
+	SourceName        string            `json:"sourceName"`
+	Width             int               `json:"width,omitempty"`
+	Height            int               `json:"height,omitempty"`
+	PreviewJobID      string            `json:"previewJobId"`
+	PreviewArtifactID string            `json:"previewArtifactId"`
+	Preview           remotePreviewPlan `json:"preview"`
+	AllowedOptionIDs  []string          `json:"allowedOptionIds,omitempty"`
+	CreatedAt         time.Time         `json:"createdAt"`
+	UpdatedAt         time.Time         `json:"updatedAt"`
+	ExpiresAt         time.Time         `json:"expiresAt"`
+}
+
+type remoteArtifactManifest struct {
+	Version    int       `json:"version"`
+	ID         string    `json:"id"`
+	SourceID   string    `json:"sourceId"`
+	JobID      string    `json:"jobId"`
+	Role       string    `json:"role"`
+	State      string    `json:"state"`
+	FileName   string    `json:"fileName"`
+	MIMEType   string    `json:"mimeType"`
+	Container  string    `json:"container"`
+	VideoCodec string    `json:"videoCodec,omitempty"`
+	AudioCodec string    `json:"audioCodec,omitempty"`
+	SizeBytes  int64     `json:"sizeBytes,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+}
+
+func (a remoteArtifactManifest) contentURL() string {
+	return "/api/artifacts/" + a.ID + "/content"
+}
+
+type remoteArtifactDescriptor struct {
+	ID         string `json:"id"`
+	Role       string `json:"role"`
+	URL        string `json:"url"`
+	MIMEType   string `json:"mimeType"`
+	SizeBytes  int64  `json:"sizeBytes"`
+	Container  string `json:"container"`
+	VideoCodec string `json:"videoCodec,omitempty"`
+	AudioCodec string `json:"audioCodec,omitempty"`
+}
+
+func newRemoteArtifactDescriptor(artifact remoteArtifactManifest) remoteArtifactDescriptor {
+	return remoteArtifactDescriptor{
+		ID:         artifact.ID,
+		Role:       artifact.Role,
+		URL:        artifact.contentURL(),
+		MIMEType:   artifact.MIMEType,
+		SizeBytes:  artifact.SizeBytes,
+		Container:  artifact.Container,
+		VideoCodec: artifact.VideoCodec,
+		AudioCodec: artifact.AudioCodec,
+	}
+}
+
+type remoteSourceStore struct {
+	stagingRoot     string
+	root            string
+	sourcesDir      string
+	artifactsDir    string
+	jobsDir         string
+	ttl             time.Duration
+	maxBytes        int64
+	maxArtifactSize int64
+	cleanupInterval time.Duration
+
+	mu   sync.Mutex
+	busy map[string]struct{}
+}
+
+func newRemoteSourceStore(config RuntimeConfig) (*remoteSourceStore, error) {
+	root := filepath.Join(config.StagingDir, "remote")
+	store := &remoteSourceStore{
+		stagingRoot:     config.StagingDir,
+		root:            root,
+		sourcesDir:      filepath.Join(root, "sources"),
+		artifactsDir:    filepath.Join(root, "artifacts"),
+		jobsDir:         filepath.Join(root, "jobs"),
+		ttl:             config.RemoteTTL,
+		maxBytes:        config.StagingMaxBytes,
+		maxArtifactSize: config.RemoteArtifactMaxBytes,
+		cleanupInterval: config.RemoteCleanupInterval,
+		busy:            make(map[string]struct{}),
+	}
+	for _, directory := range []string{store.stagingRoot, store.root, store.sourcesDir, store.artifactsDir, store.jobsDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return store, nil
+}
+
+func (s *remoteSourceStore) saveSource(source remoteSourceManifest) error {
+	if s == nil || !validOpaqueID(source.ID, "src_") || source.Version != remoteManifestVersion {
+		return errors.New("manifiesto de fuente remota inválido")
+	}
+	return writeJSONAtomic(s.sourcePath(source.ID), source)
+}
+
+func (s *remoteSourceStore) loadSource(sourceID string) (remoteSourceManifest, error) {
+	if s == nil || !validOpaqueID(sourceID, "src_") {
+		return remoteSourceManifest{}, os.ErrNotExist
+	}
+	var source remoteSourceManifest
+	if err := readJSON(s.sourcePath(sourceID), &source); err != nil {
+		return remoteSourceManifest{}, err
+	}
+	if source.Version != remoteManifestVersion || source.ID != sourceID || source.SourceURL == "" ||
+		!validOpaqueID(source.PreviewJobID, "job_") || !validOpaqueID(source.PreviewArtifactID, "artifact_") {
+		return remoteSourceManifest{}, errors.New("manifiesto de fuente remota inválido")
+	}
+	if !source.ExpiresAt.After(time.Now()) {
+		return remoteSourceManifest{}, os.ErrNotExist
+	}
+	return source, nil
+}
+
+func (s *remoteSourceStore) saveArtifact(artifact remoteArtifactManifest) error {
+	if s == nil || !validOpaqueID(artifact.ID, "artifact_") || !validOpaqueID(artifact.SourceID, "src_") ||
+		filepath.Base(artifact.FileName) != artifact.FileName || artifact.FileName == "" {
+		return errors.New("manifiesto de artefacto inválido")
+	}
+	return writeJSONAtomic(s.artifactManifestPath(artifact.ID), artifact)
+}
+
+func (s *remoteSourceStore) loadArtifact(artifactID string) (remoteArtifactManifest, error) {
+	if s == nil || !validOpaqueID(artifactID, "artifact_") {
+		return remoteArtifactManifest{}, os.ErrNotExist
+	}
+	var artifact remoteArtifactManifest
+	if err := readJSON(s.artifactManifestPath(artifactID), &artifact); err != nil {
+		return remoteArtifactManifest{}, err
+	}
+	if artifact.Version != remoteManifestVersion || artifact.ID != artifactID ||
+		filepath.Base(artifact.FileName) != artifact.FileName || artifact.FileName == "" ||
+		!validOpaqueID(artifact.SourceID, "src_") || !artifact.ExpiresAt.After(time.Now()) {
+		return remoteArtifactManifest{}, os.ErrNotExist
+	}
+	return artifact, nil
+}
+
+func (s *remoteSourceStore) saveJob(job jobStatus) error {
+	if s == nil || !validOpaqueID(job.ID, "job_") || !validOpaqueID(job.SourceID, "src_") {
+		return errors.New("trabajo remoto inválido")
+	}
+	return writeJSONAtomic(s.jobPath(job.ID), job)
+}
+
+func (s *remoteSourceStore) loadJobs(now time.Time) ([]jobStatus, error) {
+	entries, err := os.ReadDir(s.jobsDir)
+	if err != nil {
+		return nil, err
+	}
+	jobs := make([]jobStatus, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "job_") || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		var job jobStatus
+		if err := readJSON(filepath.Join(s.jobsDir, entry.Name()), &job); err != nil || !validOpaqueID(job.ID, "job_") {
+			continue
+		}
+		if !job.ExpiresAt.IsZero() && !job.ExpiresAt.After(now) {
+			continue
+		}
+		if job.State == "pending" || job.State == "running" {
+			job.State = "error"
+			job.Message = "La preparación se interrumpió al reiniciarse el servidor. Vuelve a analizar el enlace."
+			job.UpdatedAt = now
+			_ = s.saveJob(job)
+			if artifact, loadErr := s.loadArtifact(job.ArtifactID); loadErr == nil {
+				artifact.State = "error"
+				artifact.Error = job.Message
+				artifact.UpdatedAt = now
+				_ = s.saveArtifact(artifact)
+				s.cleanupArtifactFiles(artifact.ID)
+			}
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, nil
+}
+
+func (s *remoteSourceStore) sourcePath(id string) string {
+	return filepath.Join(s.sourcesDir, id+".json")
+}
+
+func (s *remoteSourceStore) artifactManifestPath(id string) string {
+	return filepath.Join(s.artifactsDir, id+".json")
+}
+
+func (s *remoteSourceStore) artifactFilePath(artifact remoteArtifactManifest) string {
+	return filepath.Join(s.artifactsDir, filepath.Base(artifact.FileName))
+}
+
+func (s *remoteSourceStore) jobPath(id string) string {
+	return filepath.Join(s.jobsDir, id+".json")
+}
+
+func (s *remoteSourceStore) markBusy(jobID string, busy bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if busy {
+		s.busy[jobID] = struct{}{}
+	} else {
+		delete(s.busy, jobID)
+	}
+}
+
+func (s *remoteSourceStore) isBusy(jobID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.busy[jobID]
+	return ok
+}
+
+func (s *remoteSourceStore) startCollector() {
+	if s == nil || s.cleanupInterval <= 0 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(s.cleanupInterval)
+		defer ticker.Stop()
+		for now := range ticker.C {
+			if err := s.cleanup(now, 0); err != nil {
+				log.Printf("remote staging cleanup: %v", err)
+			}
+		}
+	}()
+}
+
+func (s *remoteSourceStore) ensureCapacity(reserve int64) error {
+	if reserve > s.maxArtifactSize {
+		return fmt.Errorf("la previsualización estimada supera el límite de %s", humanBytes(s.maxArtifactSize))
+	}
+	return s.cleanup(time.Now(), max(reserve, 0))
+}
+
+func (s *remoteSourceStore) cleanup(now time.Time, reserve int64) error {
+	sources, err := s.listSources()
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		if !source.ExpiresAt.After(now) && !s.isBusy(source.PreviewJobID) {
+			_ = s.deleteSource(source.ID)
+		}
+	}
+
+	usage, err := directorySize(s.stagingRoot)
+	if err != nil {
+		return err
+	}
+	if usage+reserve <= s.maxBytes {
+		return nil
+	}
+	sources, err = s.listSources()
+	if err != nil {
+		return err
+	}
+	sort.Slice(sources, func(i, j int) bool { return sources[i].UpdatedAt.Before(sources[j].UpdatedAt) })
+	for _, source := range sources {
+		if s.isBusy(source.PreviewJobID) {
+			continue
+		}
+		_ = s.deleteSource(source.ID)
+		usage, err = directorySize(s.stagingRoot)
+		if err != nil {
+			return err
+		}
+		if usage+reserve <= s.maxBytes {
+			return nil
+		}
+	}
+	return fmt.Errorf("la cuota de staging de %s está completa", humanBytes(s.maxBytes))
+}
+
+func (s *remoteSourceStore) listSources() ([]remoteSourceManifest, error) {
+	entries, err := os.ReadDir(s.sourcesDir)
+	if err != nil {
+		return nil, err
+	}
+	sources := make([]remoteSourceManifest, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		var source remoteSourceManifest
+		if err := readJSON(filepath.Join(s.sourcesDir, entry.Name()), &source); err == nil && validOpaqueID(source.ID, "src_") {
+			sources = append(sources, source)
+		}
+	}
+	return sources, nil
+}
+
+func (s *remoteSourceStore) deleteSource(sourceID string) error {
+	if !validOpaqueID(sourceID, "src_") {
+		return os.ErrNotExist
+	}
+	sources, _ := s.listArtifactsForSource(sourceID)
+	for _, artifact := range sources {
+		if s.isBusy(artifact.JobID) {
+			continue
+		}
+		s.cleanupArtifactFiles(artifact.ID)
+		_ = os.Remove(s.artifactManifestPath(artifact.ID))
+		if validOpaqueID(artifact.JobID, "job_") {
+			_ = os.Remove(s.jobPath(artifact.JobID))
+		}
+	}
+	return os.Remove(s.sourcePath(sourceID))
+}
+
+func (s *remoteSourceStore) listArtifactsForSource(sourceID string) ([]remoteArtifactManifest, error) {
+	entries, err := os.ReadDir(s.artifactsDir)
+	if err != nil {
+		return nil, err
+	}
+	artifacts := make([]remoteArtifactManifest, 0)
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		var artifact remoteArtifactManifest
+		if err := readJSON(filepath.Join(s.artifactsDir, entry.Name()), &artifact); err == nil && artifact.SourceID == sourceID {
+			artifacts = append(artifacts, artifact)
+		}
+	}
+	return artifacts, nil
+}
+
+func (s *remoteSourceStore) cleanupArtifactFiles(artifactID string) {
+	if !validOpaqueID(artifactID, "artifact_") {
+		return
+	}
+	entries, err := os.ReadDir(s.artifactsDir)
+	if err != nil {
+		return
+	}
+	prefix := artifactID + "."
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) || strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(s.artifactsDir, entry.Name())
+		if info, err := os.Lstat(path); err == nil && !info.IsDir() {
+			_ = os.Remove(path)
+		}
+	}
+}
+
+func writeJSONAtomic(path string, value any) error {
+	directory := filepath.Dir(path)
+	temporary, err := os.CreateTemp(directory, ".mediaflow-*.json")
+	if err != nil {
+		return err
+	}
+	temporaryName := temporary.Name()
+	defer os.Remove(temporaryName)
+	if err := temporary.Chmod(0o600); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err := json.NewEncoder(temporary).Encode(value); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporaryName, path)
+}
+
+func readJSON(path string, target any) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return json.NewDecoder(file).Decode(target)
+}
+
+func directorySize(root string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			total += info.Size()
+		}
+		return nil
+	})
+	return total, err
+}
+
+func validOpaqueID(value, prefix string) bool {
+	if !strings.HasPrefix(value, prefix) || len(value) != len(prefix)+16 {
+		return false
+	}
+	for _, character := range strings.TrimPrefix(value, prefix) {
+		if (character < 'a' || character > 'f') && (character < '0' || character > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func newOpaqueID(prefix string) string {
+	return prefix + newID()
+}
+
+func buildRemotePreviewPlan(items []formatVM, mediaType string, durationSeconds float64) (remotePreviewPlan, error) {
+	if mediaType == "audio" {
+		return buildAudioPreviewPlan(items, durationSeconds)
+	}
+
+	combined := choosePreviewVideo(items, "av")
+	if combined.ID != "" {
+		size, _, _ := estimateFormatBytes(combined, durationSeconds)
+		container := safePreviewContainer(combined.Ext, "mp4")
+		return remotePreviewPlan{
+			FormatID:      combined.ID,
+			Container:     container,
+			MIMEType:      contentTypeFor(container),
+			VideoCodec:    normalizeVideoCodec(combined.VCodec),
+			AudioCodec:    normalizeAudioCodec(combined.ACodec),
+			EstimatedSize: size,
+		}, nil
+	}
+
+	video := choosePreviewVideo(items, "video")
+	if video.ID == "" {
+		return remotePreviewPlan{}, errors.New("no hay una pista de vídeo compatible para la previsualización")
+	}
+	audioItems := make([]formatVM, 0)
+	for _, item := range items {
+		if item.Kind == "audio" {
+			audioItems = append(audioItems, item)
+		}
+	}
+	audio, ok := bestAudioForTarget(audioItems, "m4a")
+	if !ok {
+		return remotePreviewPlan{}, errors.New("no hay una pista de audio compatible para la previsualización")
+	}
+	videoSize, _, videoKnown := estimateFormatBytes(video, durationSeconds)
+	audioSize, _, audioKnown := estimateFormatBytes(audio, durationSeconds)
+	estimated := int64(0)
+	if videoKnown && audioKnown {
+		estimated = videoSize + audioSize
+	}
+	return remotePreviewPlan{
+		VideoID:       video.ID,
+		AudioID:       audio.ID,
+		Container:     "mp4",
+		MIMEType:      contentTypeFor("mp4"),
+		VideoCodec:    normalizeVideoCodec(video.VCodec),
+		AudioCodec:    normalizeAudioCodec(audio.ACodec),
+		EstimatedSize: estimated,
+		NeedsMerge:    true,
+	}, nil
+}
+
+func buildAudioPreviewPlan(items []formatVM, durationSeconds float64) (remotePreviewPlan, error) {
+	audioItems := make([]formatVM, 0)
+	for _, item := range items {
+		if item.Kind == "audio" || item.Kind == "av" {
+			audioItems = append(audioItems, item)
+		}
+	}
+	if len(audioItems) == 0 {
+		return remotePreviewPlan{}, errors.New("no hay una pista de audio para la previsualización")
+	}
+	audio, ok := bestAudioForTarget(audioItems, "m4a")
+	if !ok {
+		audio = audioItems[0]
+	}
+	size, _, _ := estimateFormatBytes(audio, durationSeconds)
+	container := safePreviewContainer(audio.Ext, "m4a")
+	return remotePreviewPlan{
+		FormatID:      audio.ID,
+		Container:     container,
+		MIMEType:      contentTypeFor(container),
+		AudioCodec:    normalizeAudioCodec(audio.ACodec),
+		EstimatedSize: size,
+	}, nil
+}
+
+func choosePreviewVideo(items []formatVM, kind string) formatVM {
+	candidates := make([]formatVM, 0)
+	for _, item := range items {
+		if item.Kind != kind {
+			continue
+		}
+		_, height := parseResolution(item.Resolution)
+		if height <= 0 {
+			continue
+		}
+		candidates = append(candidates, item)
+	}
+	if len(candidates) == 0 {
+		return formatVM{}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		_, leftHeight := parseResolution(candidates[i].Resolution)
+		_, rightHeight := parseResolution(candidates[j].Resolution)
+		leftWithin, rightWithin := leftHeight <= 480, rightHeight <= 480
+		if leftWithin != rightWithin {
+			return leftWithin
+		}
+		if leftWithin && leftHeight != rightHeight {
+			return leftHeight > rightHeight
+		}
+		if !leftWithin && leftHeight != rightHeight {
+			return leftHeight < rightHeight
+		}
+		if leftCompatibility, rightCompatibility := videoMP4Compatibility(candidates[i]), videoMP4Compatibility(candidates[j]); leftCompatibility != rightCompatibility {
+			return leftCompatibility > rightCompatibility
+		}
+		if leftProtocol, rightProtocol := directProtocolPreference(candidates[i].Protocol), directProtocolPreference(candidates[j].Protocol); leftProtocol != rightProtocol {
+			return leftProtocol > rightProtocol
+		}
+		return parseRate(candidates[i].TBR) < parseRate(candidates[j].TBR)
+	})
+	return candidates[0]
+}
+
+func safePreviewContainer(container, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(container)) {
+	case "mp4", "m4a", "webm", "mp3", "opus", "ogg", "wav":
+		return strings.ToLower(strings.TrimSpace(container))
+	default:
+		return fallback
+	}
+}
+
+type remoteDownloadRunner func(context.Context, []string, io.Writer, io.Writer) error
+
+func runRemoteYtDlp(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	command := exec.CommandContext(ctx, "yt-dlp", args...)
+	command.Stdout = stdout
+	command.Stderr = stderr
+	return command.Run()
+}
+
+func remoteDownloadArgs(source remoteSourceManifest, outputPath string, maxBytes int64) []string {
+	args := []string{
+		"--no-config", "--no-playlist", "--newline", "--quiet", "--no-warnings", "--progress",
+		"--progress-delta", "0.5",
+		"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
+		"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
+		"--max-filesize", strconv.FormatInt(maxBytes, 10),
+		"-f", source.Preview.selector(),
+	}
+	if source.Preview.NeedsMerge {
+		args = append(args, videoContainerArgs(source.Preview.Container)...)
+	}
+	args = append(args, "--force-overwrites", "-o", outputPath, source.SourceURL)
+	return args
+}
+
+type remoteProgressEvent struct {
+	Event      string `json:"event"`
+	Status     string `json:"status"`
+	Percent    string `json:"percent"`
+	Downloaded string `json:"downloaded"`
+	Total      string `json:"total"`
+	Speed      string `json:"speed"`
+	ETA        string `json:"eta"`
+	Action     string `json:"action"`
+}
+
+func scanRemoteProgress(reader io.Reader, update func(float64, string)) {
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		index := bytes.IndexByte(line, '{')
+		if index < 0 {
+			continue
+		}
+		var event remoteProgressEvent
+		if json.Unmarshal(line[index:], &event) != nil {
+			continue
+		}
+		switch event.Event {
+		case "download":
+			percent, _ := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(event.Percent), "%"), 64)
+			message := strings.Trim(strings.Join([]string{event.Downloaded + "/" + event.Total, event.Speed, event.ETA}, " • "), " •/")
+			update(percent, message)
+		case "postprocess":
+			update(99, "Combinando las pistas sin recodificar…")
+		}
+	}
+}

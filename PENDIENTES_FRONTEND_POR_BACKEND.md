@@ -16,11 +16,11 @@ No describe cambios ya resueltos de maquetación, temas, recorte, waveform o zoo
 |---|---|---|---|
 | Hecho | Tarjeta del medio (P2) | Muestra metadatos reales y fallback visual | Ninguna para la tarjeta; la continuidad de sesión se abordará con el proxy |
 | Hecho | Modal de descarga remota | Usa catálogo normalizado, tamaños y opciones ejecutables | Ninguna para la descarga remota directa |
-| P1 | Proxy de edición | Se prepara al pulsar **Editar** y no en segundo plano | Proxy ligero, progreso, reintento y cancelación asociados a una sesión |
+| Hecho | Proxy de edición | Se prepara automáticamente y P3 reutiliza el mismo trabajo | Ninguna para preview; el origen de exportación corresponde a la Fase 4 |
 | Hecho | Archivo local | En cliente permanece en la pestaña; en servidor conserva manifiesto validado | Ninguna para este flujo |
 | P1 servidor / Hecho cliente local | Recorte/exportación | WASM publica progreso local; FFmpeg nativo continúa síncrono | Trabajo asíncrono solo para el modo servidor y futuros artefactos remotos |
 | P1 | Errores | Algunos endpoints responden texto plano | Errores JSON estables, localizables y recuperables |
-| P1 | Ciclo de vida de trabajos | **Nuevo** no puede cancelar procesos en backend | Cancelación de proxy, descarga, recorte y subtítulos |
+| P1 parcial | Ciclo de vida de trabajos | **Nuevo** cancela y elimina la sesión del proxy remoto | Falta unificar cancelación de descarga, recorte servidor y futuros subtítulos |
 | Fuera de esta fase | Subtítulos | Panel visible pero desactivado | Se abordará más adelante cuando exista acceso a IA para transcripción y traducción |
 | P2 | Nombre de salida | Se utilizan nombres genéricos `mediaflow-*` | Nombre sugerido basado en título o archivo original y operación aplicada |
 
@@ -31,6 +31,10 @@ El frontend puede utilizar actualmente:
 - `POST /api/formats`: obtiene metadatos y formatos de `yt-dlp`, y los devuelve en un parcial HTML para HTMX.
 - `POST /api/stage/start`: inicia la preparación de un medio remoto.
 - `GET /api/progress?id=…`: publica estado y porcentaje de staging o descarga.
+- `GET/DELETE /api/jobs/:jobId`: consulta o cancela un trabajo remoto de proxy.
+- `GET/DELETE /api/sources/:sourceId`: consulta metadatos seguros o descarta una sesión remota persistida.
+- `POST /api/sources/:sourceId/materializations`: devuelve la materialización `preview`; `export` queda reservado para la Fase 4.
+- `GET/HEAD /api/artifacts/:artifactId/content`: sirve artefactos opacos con MIME, longitud y rangos de bytes.
 - `POST /api/download/start`: inicia una descarga final en segundo plano.
 - Las descargas remotas aceptan un `option_id` opaco para MP4, MP3, M4A u OPUS.
 - `GET /download/:id`: entrega una descarga finalizada.
@@ -85,43 +89,40 @@ La propagación de estos metadatos a P3 se resolverá junto con el modelo de ses
 
 ---
 
-### 4.2. Proxy ligero en segundo plano
+### 4.2. Proxy ligero en segundo plano — Resuelto el 22/08/2026
 
-**Estado actual**
+**Comportamiento implementado**
 
-El diseño plantea iniciar un proxy de baja calidad tras analizar la URL. El backend actual solo permite iniciar un staging genérico y el frontend lo hace al pulsar **Editar**. Este archivo puede corresponder al formato final seleccionado, no necesariamente a un proxy 360p/480p.
+1. En modo cliente, `POST /api/formats` crea un `sourceId` opaco, persiste un
+   manifiesto privado y arranca inmediatamente el proxy.
+2. La selección favorece un formato progresivo 360p/480p. Si el proveedor solo
+   ofrece vídeo y audio separados, descarga H.264 y la pista AAC original y los
+   combina sin recodificar.
+3. P2 publica estado y progreso real, permite cancelar y conserva disponibles
+   **Editar vídeo**, **Editar audio** y **Descargar**.
+4. Ambos botones de edición abren P3 inmediatamente con el mismo `sourceId`. Si
+   el trabajo continúa, el reproductor muestra el estado y los controles quedan
+   inactivos hasta que el artefacto está listo.
+5. El artefacto se sirve con ID opaco mediante
+   `/api/artifacts/:artifactId/content`, incluyendo `HEAD`, `Content-Length`,
+   MIME, `Accept-Ranges` y respuestas `206`.
+6. Los manifiestos y estados sobreviven al reinicio. Un trabajo que estaba en
+   curso se marca como error recuperable; uno terminado sigue reproduciéndose.
+7. TTL, cuota total, límite por artefacto, concurrencia y recolección periódica
+   son configurables. **Nuevo** cancela y descarta la sesión.
 
-La tarjeta muestra `Previsualización bajo demanda` y explica que el proxy en segundo plano está pendiente.
+**Pendiente relacionado, pero no perteneciente al proxy**
 
-Marcadores actuales:
+La materialización de la calidad final y su descarga al navegador se realizará
+en la Fase 4. El backend responde por ahora con el error tipado
+`remote_export_not_available` si se solicita `purpose=export`.
 
-- `web/templates/pages/home.html`: `proxyState`.
-- `web/static/js/app.js`: `stageForEditing()`.
+**Validación realizada**
 
-**Acciones necesarias en backend**
-
-- Crear el proxy automáticamente a partir de un `sourceId` o sesión.
-- Elegir internamente una variante ligera adecuada:
-  - Vídeo: 360p/480p con audio.
-  - Audio: archivo ligero compatible con Web Audio para dibujar la onda.
-- Publicar `pending`, `running`, `done` y `error` con porcentaje cuando sea posible.
-- Devolver `mediaUrl`, tipo MIME, duración y dimensiones del proxy.
-- Permitir reintentar.
-- Permitir cancelar el proxy cuando el usuario elige descarga directa o pulsa **Nuevo**.
-- Mantener el trabajo aunque el usuario navegue de P2 a P3.
-
-**Cambio frontend cuando esté disponible**
-
-1. Iniciar el proxy en cuanto termina el análisis.
-2. Sustituir la nota provisional por la barra de progreso del mockup.
-3. Mostrar `Previsualización lista` al completar.
-4. Abrir P3 inmediatamente; si el proxy sigue en curso, mostrar allí el estado de carga y deshabilitar temporalmente los controles del medio.
-5. Implementar **Reintentar** sobre el mismo `sourceId`.
-6. Cancelar el proxy al iniciar una descarga directa.
-
-**Criterio de aceptación**
-
-P2 informa del progreso real sin bloquear **Editar** ni **Descargar**, y P3 puede esperar al mismo trabajo sin iniciar una segunda descarga.
+- Pruebas unitarias de selección ligera, persistencia, cancelación y artefactos.
+- Respuestas reales `HEAD` y `Range` verificadas con `206 Partial Content`.
+- Flujo real con YouTube para vídeo y audio, incluida la waveform.
+- Reinicio real del servidor conservando la sesión y el artefacto reproducible.
 
 ---
 
