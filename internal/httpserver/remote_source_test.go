@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -59,6 +61,34 @@ func TestBuildRemotePreviewPlanPrefersProgressiveCombinedMedia(t *testing.T) {
 	}
 	if plan.FormatID != "18" || plan.NeedsMerge || plan.VideoID != "" || plan.AudioID != "" {
 		t.Fatalf("unexpected progressive preview plan: %#v", plan)
+	}
+}
+
+func TestBuildRemoteExportOptionsKeepsSeparateSourceTracks(t *testing.T) {
+	items := []formatVM{
+		{ID: "137", Kind: "video", Ext: "mp4", Resolution: "1920x1080", VCodec: "avc1.640028", FileSizeBytes: 58 << 20},
+		{ID: "140", Kind: "audio", Ext: "m4a", ACodec: "mp4a.40.2", FileSizeBytes: 3 << 20, Original: true},
+	}
+	outputs := buildOutputCatalog(items, 191)
+	plans, err := buildRemoteExportOptions(items, outputs, 191)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var video remoteExportOptionPlan
+	for _, plan := range plans {
+		if plan.Kind == "video" {
+			video = plan
+			break
+		}
+	}
+	if len(video.Tracks) != 2 {
+		t.Fatalf("video export tracks = %#v", video.Tracks)
+	}
+	if video.Tracks[0].Role != "video" || video.Tracks[0].FormatID != "137" || video.Tracks[0].VideoCodec != "h264" {
+		t.Fatalf("unexpected video track: %#v", video.Tracks[0])
+	}
+	if video.Tracks[1].Role != "audio" || video.Tracks[1].FormatID != "140" || video.Tracks[1].AudioCodec != "aac" {
+		t.Fatalf("unexpected audio track: %#v", video.Tracks[1])
 	}
 }
 
@@ -265,6 +295,103 @@ func TestRemotePreviewCompletesWithOpaqueArtifact(t *testing.T) {
 	}
 	if strings.Contains(job.MediaURL, "example.test") {
 		t.Fatalf("job leaked the source URL: %#v", job)
+	}
+}
+
+func TestRemoteExportMaterializationDownloadsTracksWithoutMergingAndIsIdempotent(t *testing.T) {
+	config := remoteTestConfig(t)
+	store, err := newRemoteSourceStore(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{jobs: newJobStore(), remote: store, remoteSlots: make(chan struct{}, 1)}
+	var mu sync.Mutex
+	selectors := make([]string, 0)
+	server.remoteRunner = func(_ context.Context, args []string, stdout, _ io.Writer) error {
+		selector := ""
+		output := ""
+		for index := range args {
+			switch args[index] {
+			case "-f":
+				if index+1 < len(args) {
+					selector = args[index+1]
+				}
+			case "-o":
+				if index+1 < len(args) {
+					output = args[index+1]
+				}
+			}
+		}
+		mu.Lock()
+		selectors = append(selectors, selector)
+		mu.Unlock()
+		_, _ = io.WriteString(stdout, `download:{"event":"download","status":"downloading","percent":"75%","downloaded":"3MiB","total":"4MiB","speed":"2MiB/s","eta":"1"}`+"\n")
+		return os.WriteFile(output, []byte("track-"+selector), 0o600)
+	}
+	items := []formatVM{
+		{ID: "18", Kind: "av", Ext: "mp4", Resolution: "640x360", VCodec: "avc1.42001e", ACodec: "mp4a.40.2", TBR: "600k"},
+		{ID: "137", Kind: "video", Ext: "mp4", Resolution: "1920x1080", VCodec: "avc1.640028", TBR: "2500k"},
+		{ID: "140", Kind: "audio", Ext: "m4a", ACodec: "mp4a.40.2", ABR: "128k", Original: true},
+	}
+	outputs := buildOutputCatalog(items, 30)
+	source, err := server.createRemoteSource("https://example.test/watch/1", mediaMetadataVM{Title: "Exportación", MediaType: "video", DurationSeconds: 30}, items, outputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForRemoteJobState(t, server.jobs, source.PreviewJobID, "done")
+	var optionID string
+	for _, option := range source.ExportOptions {
+		if option.Kind == "video" && len(option.Tracks) == 2 {
+			optionID = option.OptionID
+			break
+		}
+	}
+	if optionID == "" {
+		t.Fatalf("source has no separate video export: %#v", source.ExportOptions)
+	}
+
+	requestBody, _ := json.Marshal(map[string]string{"purpose": "export", "optionId": optionID})
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/sources/"+source.ID+"/materializations", strings.NewReader(string(requestBody)))
+	request.Header.Set("Content-Type", "application/json")
+	server.handleRemoteSource(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("materialization response = %d %q", response.Code, response.Body.String())
+	}
+	var created jobStatus
+	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	job := waitForRemoteJobState(t, server.jobs, created.ID, "done")
+	if len(job.Artifacts) != 2 || job.Artifacts[0].Role != "video" || job.Artifacts[1].Role != "audio" {
+		t.Fatalf("materialized artifacts = %#v", job.Artifacts)
+	}
+
+	mu.Lock()
+	gotSelectors := append([]string(nil), selectors...)
+	mu.Unlock()
+	if len(gotSelectors) != 3 || gotSelectors[0] != "18" || gotSelectors[1] != "137" || gotSelectors[2] != "140" {
+		t.Fatalf("yt-dlp selectors = %#v", gotSelectors)
+	}
+
+	second := httptest.NewRecorder()
+	secondRequest := httptest.NewRequest(http.MethodPost, "/api/sources/"+source.ID+"/materializations", strings.NewReader(string(requestBody)))
+	secondRequest.Header.Set("Content-Type", "application/json")
+	server.handleRemoteSource(second, secondRequest)
+	if second.Code != http.StatusOK {
+		t.Fatalf("second materialization response = %d %q", second.Code, second.Body.String())
+	}
+	var reused jobStatus
+	if err := json.Unmarshal(second.Body.Bytes(), &reused); err != nil {
+		t.Fatal(err)
+	}
+	if reused.ID != created.ID {
+		t.Fatalf("materialization was not reused: first=%s second=%s", created.ID, reused.ID)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(selectors) != 3 {
+		t.Fatalf("idempotent request started extra downloads: %#v", selectors)
 	}
 }
 

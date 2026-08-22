@@ -16,7 +16,7 @@ No describe cambios ya resueltos de maquetación, temas, recorte, waveform o zoo
 |---|---|---|---|
 | Hecho | Tarjeta del medio (P2) | Muestra metadatos reales y fallback visual | Ninguna para la tarjeta; la continuidad de sesión se abordará con el proxy |
 | Hecho | Modal de descarga remota | Usa catálogo normalizado, tamaños y opciones ejecutables | Ninguna para la descarga remota directa |
-| Hecho | Proxy de edición | Se prepara automáticamente y P3 reutiliza el mismo trabajo | Ninguna para preview; el origen de exportación corresponde a la Fase 4 |
+| Hecho | Proxy y exportación remota | P3 reutiliza el proxy y materializa la calidad final al exportar | Ninguna para el recorte rápido en modo cliente |
 | Hecho | Archivo local | En cliente permanece en la pestaña; en servidor conserva manifiesto validado | Ninguna para este flujo |
 | P1 servidor / Hecho cliente local | Recorte/exportación | WASM publica progreso local; FFmpeg nativo continúa síncrono | Trabajo asíncrono solo para el modo servidor y futuros artefactos remotos |
 | P1 | Errores | Algunos endpoints responden texto plano | Errores JSON estables, localizables y recuperables |
@@ -33,7 +33,7 @@ El frontend puede utilizar actualmente:
 - `GET /api/progress?id=…`: publica estado y porcentaje de staging o descarga.
 - `GET/DELETE /api/jobs/:jobId`: consulta o cancela un trabajo remoto de proxy.
 - `GET/DELETE /api/sources/:sourceId`: consulta metadatos seguros o descarta una sesión remota persistida.
-- `POST /api/sources/:sourceId/materializations`: devuelve la materialización `preview`; `export` queda reservado para la Fase 4.
+- `POST /api/sources/:sourceId/materializations`: devuelve o inicia las materializaciones `preview` y `export`.
 - `GET/HEAD /api/artifacts/:artifactId/content`: sirve artefactos opacos con MIME, longitud y rangos de bytes.
 - `POST /api/download/start`: inicia una descarga final en segundo plano.
 - Las descargas remotas aceptan un `option_id` opaco para MP4, MP3, M4A u OPUS.
@@ -111,11 +111,14 @@ La propagación de estos metadatos a P3 se resolverá junto con el modelo de ses
 7. TTL, cuota total, límite por artefacto, concurrencia y recolección periódica
    son configurables. **Nuevo** cancela y descarta la sesión.
 
-**Pendiente relacionado, pero no perteneciente al proxy**
+**Exportación relacionada — Resuelta en la Fase 4**
 
-La materialización de la calidad final y su descarga al navegador se realizará
-en la Fase 4. El backend responde por ahora con el error tipado
-`remote_export_not_available` si se solicita `purpose=export`.
+La sesión conserva el catálogo y el plan de pistas de cada `optionId`. Al
+exportar, el backend prepara sin recodificar una pista combinada o las pistas de
+vídeo/audio separadas. El navegador las descarga con progreso, ejecuta el corte
+y mux final con FFmpeg WASM y guarda el resultado localmente. La cancelación
+abarca el trabajo remoto, la transferencia y el worker, y un reintento reutiliza
+una materialización ya terminada.
 
 **Validación realizada**
 

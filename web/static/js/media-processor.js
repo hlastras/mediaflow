@@ -120,6 +120,7 @@ function outputDetails(operation, input, requestedFormat, videoCodec, audioCodec
 function operationArgs({
   operation,
   inputPath,
+  audioInputPath,
   outputPath,
   start,
   end,
@@ -154,6 +155,20 @@ function operationArgs({
 
   switch (operation) {
     case 'fast-cut':
+      if (audioInputPath) {
+        return [
+          ...rangeBeforeInput,
+          '-i', inputPath,
+          ...rangeBeforeInput,
+          '-i', audioInputPath,
+          ...rangeAfterInput,
+          '-map', '0:v:0?', '-map', '1:a:0?',
+          '-c', 'copy',
+          '-avoid_negative_ts', 'make_zero',
+          ...(outputPath.endsWith('.mp4') ? mp4Finish : []),
+          outputPath,
+        ];
+      }
       return [
         ...rangeBeforeInput,
         '-i', inputPath,
@@ -378,6 +393,7 @@ export class MediaProcessor extends EventTarget {
   async process(options) {
     const {
       input,
+      audioInput = null,
       operation,
       mode = 'auto',
       requestedFormat = '',
@@ -396,7 +412,11 @@ export class MediaProcessor extends EventTarget {
     if (!(input instanceof Blob)) {
       throw new MediaProcessorError('invalid_input', 'Selecciona un archivo multimedia válido.');
     }
-    if (input.size <= 0 || input.size > MAX_INPUT_BYTES) {
+    if (audioInput !== null && !(audioInput instanceof Blob)) {
+      throw new MediaProcessorError('invalid_input', 'La pista de audio adicional no es válida.');
+    }
+    const totalInputBytes = input.size + (audioInput?.size || 0);
+    if (input.size <= 0 || (audioInput && audioInput.size <= 0) || totalInputBytes > MAX_INPUT_BYTES) {
       throw new MediaProcessorError('input_too_large', 'El procesamiento en navegador admite archivos de hasta 2 GB.');
     }
     const inputCompatibility = evaluateClientMediaInput({
@@ -428,6 +448,8 @@ export class MediaProcessor extends EventTarget {
     const fontMountPoint = '/mediaflow-fonts';
     const inputName = `input.${extensionOf(input.name, 'bin')}`;
     const inputPath = `${mountPoint}/${inputName}`;
+    const audioInputName = audioInput ? `audio.${extensionOf(audioInput.name, 'm4a')}` : '';
+    const audioInputPath = audioInput ? `${mountPoint}/${audioInputName}` : '';
     const outputPath = `/mediaflow-output.${output.extension}`;
     const subtitlePath = `${mountPoint}/subtitles.srt`;
     const usesVideoEncoder = ['exact-cut', 'h264-sample', 'video-transcode', 'burn-subtitles'].includes(operation);
@@ -452,7 +474,7 @@ export class MediaProcessor extends EventTarget {
     this.operationProgress = onProgress;
     const metrics = {
       operation,
-      inputBytes: input.size,
+      inputBytes: totalInputBytes,
       outputBytes: 0,
       selectedDurationSeconds: selectedDuration,
       mode: null,
@@ -508,6 +530,7 @@ export class MediaProcessor extends EventTarget {
       const prepareStartedAt = performance.now();
       await this.ffmpeg.createDir(mountPoint).catch(() => {});
       const blobs = [{ name: inputName, data: input }];
+      if (audioInput) blobs.push({ name: audioInputName, data: audioInput });
       if (operation === 'burn-subtitles') {
         if (!String(subtitleText).trim()) {
           throw new MediaProcessorError('missing_subtitles', 'Añade un SRT para probar el quemado de subtítulos.');
@@ -529,6 +552,7 @@ export class MediaProcessor extends EventTarget {
       const args = operationArgs({
         operation,
         inputPath,
+        audioInputPath,
         outputPath,
         start,
         end,

@@ -20,8 +20,8 @@ evitar mezclar ambos motores silenciosamente. El modo activo se publica en
 `<html data-processing-mode="…">` y, en modo cliente, las páginas reciben las
 cabeceras COOP/COEP necesarias para `SharedArrayBuffer`.
 
-Las Fases 1, 2 y 3 aportan la configuración, la política de capacidades, el motor
-WASM endurecido y los flujos local y de previsualización remota. En modo `client`, un archivo
+Las Fases 1 a 4 aportan la configuración, la política de capacidades, el motor
+WASM endurecido y los flujos local, de previsualización y de exportación remota. En modo `client`, un archivo
 local se inspecciona y permanece en la pestaña mediante una URL `blob:`: no se
 llama a `/api/upload`. El recorte rápido, la extracción/conversión de audio, el
 progreso, la cancelación y la descarga del resultado se ejecutan en el
@@ -37,7 +37,11 @@ descargar automáticamente un proxy ligero. **Editar vídeo** y **Editar audio**
 abren P3 sin iniciar otra descarga y pueden mostrar el progreso allí hasta que
 el mismo artefacto esté listo. Los artefactos usan IDs opacos y se sirven con
 `HEAD` y `Range`; pulsar **Nuevo** cancela/descarta la sesión. La exportación
-remota en FFmpeg WASM corresponde todavía a la Fase 4.
+solicita la calidad final mediante el `sourceId`: el backend descarga las pistas
+sin recodificarlas y el navegador las transfiere, recorta, combina cuando sea
+necesario y guarda el resultado localmente. El resultado final nunca se sube al
+servidor. Tanto la descarga directa de P2 como el recorte de P3 usan este flujo
+en modo cliente.
 
 El staging remoto se puede ajustar con estas variables:
 

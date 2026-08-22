@@ -34,6 +34,64 @@ type remotePreviewPlan struct {
 	NeedsMerge    bool   `json:"needsMerge,omitempty"`
 }
 
+type remoteExportTrackPlan struct {
+	FormatID      string `json:"formatId"`
+	Role          string `json:"role"`
+	Container     string `json:"container"`
+	MIMEType      string `json:"mimeType"`
+	VideoCodec    string `json:"videoCodec,omitempty"`
+	AudioCodec    string `json:"audioCodec,omitempty"`
+	EstimatedSize int64  `json:"estimatedSize,omitempty"`
+}
+
+type remoteExportOptionPlan struct {
+	OptionID       string                  `json:"optionId"`
+	Kind           string                  `json:"kind"`
+	Format         string                  `json:"format"`
+	Resolution     string                  `json:"resolution,omitempty"`
+	Quality        string                  `json:"quality,omitempty"`
+	EstimatedBytes int64                   `json:"estimatedBytes,omitempty"`
+	EstimatedSize  string                  `json:"estimatedSize"`
+	Approximate    bool                    `json:"approximate,omitempty"`
+	Recommended    bool                    `json:"recommended,omitempty"`
+	TrackKey       string                  `json:"trackKey,omitempty"`
+	Tracks         []remoteExportTrackPlan `json:"tracks"`
+}
+
+type remoteExportOptionDescriptor struct {
+	OptionID       string `json:"optionId"`
+	Kind           string `json:"kind"`
+	Format         string `json:"format"`
+	Resolution     string `json:"resolution,omitempty"`
+	Quality        string `json:"quality,omitempty"`
+	EstimatedBytes int64  `json:"estimatedBytes,omitempty"`
+	EstimatedSize  string `json:"estimatedSize"`
+	Approximate    bool   `json:"approximate,omitempty"`
+	Recommended    bool   `json:"recommended,omitempty"`
+	TrackKey       string `json:"trackKey,omitempty"`
+}
+
+func (p remoteExportOptionPlan) descriptor() remoteExportOptionDescriptor {
+	return remoteExportOptionDescriptor{
+		OptionID:       p.OptionID,
+		Kind:           p.Kind,
+		Format:         p.Format,
+		Resolution:     p.Resolution,
+		Quality:        p.Quality,
+		EstimatedBytes: p.EstimatedBytes,
+		EstimatedSize:  p.EstimatedSize,
+		Approximate:    p.Approximate,
+		Recommended:    p.Recommended,
+		TrackKey:       p.TrackKey,
+	}
+}
+
+type remoteMaterializationRef struct {
+	OptionID    string   `json:"optionId"`
+	JobID       string   `json:"jobId"`
+	ArtifactIDs []string `json:"artifactIds"`
+}
+
 func (p remotePreviewPlan) selector() string {
 	if p.FormatID != "" {
 		return p.FormatID
@@ -45,22 +103,24 @@ func (p remotePreviewPlan) selector() string {
 }
 
 type remoteSourceManifest struct {
-	Version           int               `json:"version"`
-	ID                string            `json:"id"`
-	SourceURL         string            `json:"sourceUrl"`
-	Title             string            `json:"title"`
-	DurationSeconds   float64           `json:"durationSeconds"`
-	MediaType         string            `json:"mediaType"`
-	SourceName        string            `json:"sourceName"`
-	Width             int               `json:"width,omitempty"`
-	Height            int               `json:"height,omitempty"`
-	PreviewJobID      string            `json:"previewJobId"`
-	PreviewArtifactID string            `json:"previewArtifactId"`
-	Preview           remotePreviewPlan `json:"preview"`
-	AllowedOptionIDs  []string          `json:"allowedOptionIds,omitempty"`
-	CreatedAt         time.Time         `json:"createdAt"`
-	UpdatedAt         time.Time         `json:"updatedAt"`
-	ExpiresAt         time.Time         `json:"expiresAt"`
+	Version           int                        `json:"version"`
+	ID                string                     `json:"id"`
+	SourceURL         string                     `json:"sourceUrl"`
+	Title             string                     `json:"title"`
+	DurationSeconds   float64                    `json:"durationSeconds"`
+	MediaType         string                     `json:"mediaType"`
+	SourceName        string                     `json:"sourceName"`
+	Width             int                        `json:"width,omitempty"`
+	Height            int                        `json:"height,omitempty"`
+	PreviewJobID      string                     `json:"previewJobId"`
+	PreviewArtifactID string                     `json:"previewArtifactId"`
+	Preview           remotePreviewPlan          `json:"preview"`
+	AllowedOptionIDs  []string                   `json:"allowedOptionIds,omitempty"`
+	ExportOptions     []remoteExportOptionPlan   `json:"exportOptions,omitempty"`
+	ExportJobs        []remoteMaterializationRef `json:"exportJobs,omitempty"`
+	CreatedAt         time.Time                  `json:"createdAt"`
+	UpdatedAt         time.Time                  `json:"updatedAt"`
+	ExpiresAt         time.Time                  `json:"expiresAt"`
 }
 
 type remoteArtifactManifest struct {
@@ -225,7 +285,11 @@ func (s *remoteSourceStore) loadJobs(now time.Time) ([]jobStatus, error) {
 			job.Message = "La preparación se interrumpió al reiniciarse el servidor. Vuelve a analizar el enlace."
 			job.UpdatedAt = now
 			_ = s.saveJob(job)
-			if artifact, loadErr := s.loadArtifact(job.ArtifactID); loadErr == nil {
+			artifacts, _ := s.listArtifactsForSource(job.SourceID)
+			for _, artifact := range artifacts {
+				if artifact.JobID != job.ID {
+					continue
+				}
 				artifact.State = "error"
 				artifact.Error = job.Message
 				artifact.UpdatedAt = now
@@ -288,18 +352,36 @@ func (s *remoteSourceStore) startCollector() {
 
 func (s *remoteSourceStore) ensureCapacity(reserve int64) error {
 	if reserve > s.maxArtifactSize {
-		return fmt.Errorf("la previsualización estimada supera el límite de %s", humanBytes(s.maxArtifactSize))
+		return fmt.Errorf("el artefacto estimado supera el límite de %s", humanBytes(s.maxArtifactSize))
 	}
 	return s.cleanup(time.Now(), max(reserve, 0))
 }
 
+func (s *remoteSourceStore) ensureExportCapacity(sourceID string, tracks []remoteExportTrackPlan) error {
+	var reserve int64
+	for _, track := range tracks {
+		if track.EstimatedSize > s.maxArtifactSize {
+			return fmt.Errorf("una pista estimada supera el límite de %s", humanBytes(s.maxArtifactSize))
+		}
+		reserve += max(track.EstimatedSize, 0)
+	}
+	return s.cleanupProtected(time.Now(), reserve, sourceID)
+}
+
 func (s *remoteSourceStore) cleanup(now time.Time, reserve int64) error {
+	return s.cleanupProtected(now, reserve, "")
+}
+
+func (s *remoteSourceStore) cleanupProtected(now time.Time, reserve int64, protectedSourceID string) error {
 	sources, err := s.listSources()
 	if err != nil {
 		return err
 	}
 	for _, source := range sources {
-		if !source.ExpiresAt.After(now) && !s.isBusy(source.PreviewJobID) {
+		if source.ID == protectedSourceID {
+			continue
+		}
+		if !source.ExpiresAt.After(now) && !s.sourceBusy(source.ID) {
 			_ = s.deleteSource(source.ID)
 		}
 	}
@@ -317,7 +399,10 @@ func (s *remoteSourceStore) cleanup(now time.Time, reserve int64) error {
 	}
 	sort.Slice(sources, func(i, j int) bool { return sources[i].UpdatedAt.Before(sources[j].UpdatedAt) })
 	for _, source := range sources {
-		if s.isBusy(source.PreviewJobID) {
+		if source.ID == protectedSourceID {
+			continue
+		}
+		if s.sourceBusy(source.ID) {
 			continue
 		}
 		_ = s.deleteSource(source.ID)
@@ -354,6 +439,9 @@ func (s *remoteSourceStore) deleteSource(sourceID string) error {
 	if !validOpaqueID(sourceID, "src_") {
 		return os.ErrNotExist
 	}
+	if s.sourceBusy(sourceID) {
+		return errors.New("la fuente remota todavía tiene trabajos activos")
+	}
 	sources, _ := s.listArtifactsForSource(sourceID)
 	for _, artifact := range sources {
 		if s.isBusy(artifact.JobID) {
@@ -366,6 +454,19 @@ func (s *remoteSourceStore) deleteSource(sourceID string) error {
 		}
 	}
 	return os.Remove(s.sourcePath(sourceID))
+}
+
+func (s *remoteSourceStore) sourceBusy(sourceID string) bool {
+	artifacts, err := s.listArtifactsForSource(sourceID)
+	if err != nil {
+		return false
+	}
+	for _, artifact := range artifacts {
+		if s.isBusy(artifact.JobID) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *remoteSourceStore) listArtifactsForSource(sourceID string) ([]remoteArtifactManifest, error) {
@@ -547,6 +648,107 @@ func buildAudioPreviewPlan(items []formatVM, durationSeconds float64) (remotePre
 	}, nil
 }
 
+func buildRemoteExportOptions(items []formatVM, outputs []outputOptionVM, durationSeconds float64) ([]remoteExportOptionPlan, error) {
+	formats := make(map[string]formatVM, len(items))
+	for _, item := range items {
+		formats[item.ID] = item
+	}
+	plans := make([]remoteExportOptionPlan, 0, len(outputs))
+	for _, output := range outputs {
+		selection, err := decodeOutputOption(output.OptionID)
+		if err != nil {
+			return nil, err
+		}
+		plan := remoteExportOptionPlan{
+			OptionID:       output.OptionID,
+			Kind:           output.Kind,
+			Format:         output.Format,
+			Resolution:     output.Resolution,
+			Quality:        output.Quality,
+			EstimatedBytes: output.EstimatedBytes,
+			EstimatedSize:  output.EstimatedSize,
+			Approximate:    output.Approximate,
+			Recommended:    output.Recommended,
+			TrackKey:       output.TrackKey,
+		}
+		appendTrack := func(formatID, role string) error {
+			item, ok := formats[formatID]
+			if !ok {
+				return fmt.Errorf("la opción de salida referencia un formato desconocido")
+			}
+			size, _, _ := estimateFormatBytes(item, durationSeconds)
+			container := safeRemoteContainer(item.Ext, role)
+			plan.Tracks = append(plan.Tracks, remoteExportTrackPlan{
+				FormatID:      item.ID,
+				Role:          role,
+				Container:     container,
+				MIMEType:      remoteTrackMIMEType(container, role),
+				VideoCodec:    normalizeVideoCodec(item.VCodec),
+				AudioCodec:    normalizeAudioCodec(item.ACodec),
+				EstimatedSize: size,
+			})
+			return nil
+		}
+		switch {
+		case selection.FormatID != "":
+			role := "audio"
+			if selection.Kind == "video" {
+				role = "media"
+			}
+			if err := appendTrack(selection.FormatID, role); err != nil {
+				return nil, err
+			}
+		case selection.VideoID != "" && selection.AudioID != "":
+			if err := appendTrack(selection.VideoID, "video"); err != nil {
+				return nil, err
+			}
+			if err := appendTrack(selection.AudioID, "audio"); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, errors.New("opción de exportación remota inválida")
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
+}
+
+func safeRemoteContainer(container, role string) string {
+	container = strings.ToLower(strings.TrimSpace(container))
+	switch container {
+	case "mp4", "m4a", "webm", "mp3", "aac", "opus", "ogg", "wav", "flac":
+		return container
+	}
+	if role == "audio" {
+		return "m4a"
+	}
+	return "mp4"
+}
+
+func remoteTrackMIMEType(container, role string) string {
+	if role == "audio" && container == "mp4" {
+		return "audio/mp4"
+	}
+	return contentTypeFor(container)
+}
+
+func (s remoteSourceManifest) exportOption(optionID string) (remoteExportOptionPlan, bool) {
+	for _, option := range s.ExportOptions {
+		if option.OptionID == optionID {
+			return option, true
+		}
+	}
+	return remoteExportOptionPlan{}, false
+}
+
+func (s remoteSourceManifest) exportDescriptors() []remoteExportOptionDescriptor {
+	result := make([]remoteExportOptionDescriptor, 0, len(s.ExportOptions))
+	for _, option := range s.ExportOptions {
+		result = append(result, option.descriptor())
+	}
+	return result
+}
+
 func choosePreviewVideo(items []formatVM, kind string) formatVM {
 	candidates := make([]formatVM, 0)
 	for _, item := range items {
@@ -618,6 +820,17 @@ func remoteDownloadArgs(source remoteSourceManifest, outputPath string, maxBytes
 	}
 	args = append(args, "--force-overwrites", "-o", outputPath, source.SourceURL)
 	return args
+}
+
+func remoteTrackDownloadArgs(source remoteSourceManifest, track remoteExportTrackPlan, outputPath string, maxBytes int64) []string {
+	return []string{
+		"--no-config", "--no-playlist", "--newline", "--quiet", "--no-warnings", "--progress",
+		"--progress-delta", "0.5",
+		"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
+		"--max-filesize", strconv.FormatInt(maxBytes, 10),
+		"-f", track.FormatID,
+		"--force-overwrites", "-o", outputPath, source.SourceURL,
+	}
 }
 
 type remoteProgressEvent struct {

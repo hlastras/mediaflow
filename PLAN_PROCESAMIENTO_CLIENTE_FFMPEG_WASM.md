@@ -4,7 +4,7 @@
 
 **Fecha:** 22/08/2026
 
-**Estado:** Fases 0, 1, 2 y 3 implementadas; Fase 4 es el siguiente trabajo
+**Estado:** Fases 0, 1, 2, 3 y 4 implementadas; Fase 5 es el siguiente trabajo
 
 **Alcance:** recorte, conversión de formato/códec y futura incrustación de subtítulos. La generación y traducción de subtítulos siguen fuera de esta fase.
 
@@ -60,8 +60,13 @@ proxy ligero 360p/480p sin recodificación. P2 y P3 consultan el mismo trabajo
 cancelable, por lo que el editor puede abrirse mientras continúa la descarga.
 El resultado se publica como artefacto opaco con `HEAD`/`Range`, nunca mediante
 su ruta física ni una URL arbitraria. Las sesiones sobreviven a reinicios,
-caducan por TTL y comparten una cuota de staging con recolección periódica. La
-exportación del medio remoto con WASM continúa bloqueada hasta la Fase 4.
+caducan por TTL y comparten una cuota de staging con recolección periódica.
+
+La Fase 4 ya materializa la calidad final al confirmar una exportación remota.
+El backend descarga sin recodificar una pista combinada o pistas separadas y el
+navegador las transfiere con progreso, aplica el corte y el mux con FFmpeg WASM
+y guarda el `Blob` final localmente. La cancelación abarca `yt-dlp`, `fetch` y
+el worker; el resultado nunca se envía de vuelta al servidor.
 
 ## 1. Decisión propuesta
 
@@ -423,8 +428,8 @@ expone únicamente metadatos seguros; y
 el staging configurable. Los trabajos interrumpidos por un reinicio se marcan
 como error recuperable, mientras que los artefactos terminados siguen
 disponibles hasta `expiresAt`. El endpoint de materializaciones solo devuelve
-por ahora el propósito `preview`; `export` responde con un error tipado hasta la
-Fase 4.
+el propósito `preview` al abrir el editor; la Fase 4 añade la materialización
+`export` bajo el mismo contrato.
 
 ### Fase 4 — Exportación remota en navegador
 
@@ -434,6 +439,16 @@ Fase 4.
 - Guardar localmente el resultado.
 - No enviar el resultado al backend.
 - Mantener la exportación nativa solo como bandera de rollback durante la validación.
+
+**Resultado:** implementado. El catálogo y el plan técnico se conservan en el
+manifiesto de la fuente, pero la API solo publica descriptores y `optionId`
+opacos. `POST /api/sources/:sourceId/materializations` acepta
+`purpose=export`, reutiliza trabajos terminados y prepara cada pista sin
+conversión ni merge en el servidor. El editor y la descarga directa transfieren
+los artefactos, montan una o dos entradas en WORKERFS, recortan/remultiplexan en
+WASM y ofrecen el resultado mediante una URL `blob:`. Los trabajos, artefactos,
+reintentos, cancelación, TTL, cuota y recuperación tras reinicio comparten el
+modelo introducido en la Fase 3.
 
 ### Fase 5 — Conversiones y compatibilidad
 
@@ -521,8 +536,9 @@ Cuando exista el servicio de transcripción/traducción:
 
 1. Probar el flujo local completo en un segundo navegador/equipo.
 2. Probar el proxy remoto y `Range` en un segundo navegador/equipo.
-3. Implementar la Fase 4: materialización de origen y exportación remota en WASM.
-4. Conservar el modo servidor sin mezclarlo silenciosamente con el cliente.
+3. Ampliar la matriz real de la Fase 4 a Firefox, Safari y archivos grandes.
+4. Implementar la Fase 5: conversiones, modo rápido/preciso y límites por dispositivo.
+5. Conservar el modo servidor sin mezclarlo silenciosamente con el cliente.
 
 ## 14. Referencias técnicas
 

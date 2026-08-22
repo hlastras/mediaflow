@@ -24,6 +24,23 @@
   data-width="{{ .Width }}"
   data-height="{{ .Height }}"
   data-available-outputs="{{ $.AvailableOutputs }}"{{ end }}>
+  {{ with .RemoteSource }}
+    <div class="format-data" id="remoteExportOptions" aria-hidden="true">
+      {{ range .ExportOptions }}
+        <span data-remote-output-option
+          data-option-id="{{ .OptionID }}"
+          data-output-kind="{{ .Kind }}"
+          data-output-format="{{ .Format }}"
+          data-output-resolution="{{ .Resolution }}"
+          data-output-quality="{{ .Quality }}"
+          data-estimated-bytes="{{ .EstimatedBytes }}"
+          data-estimated-size="{{ .EstimatedSize }}"
+          data-approximate="{{ .Approximate }}"
+          data-recommended="{{ .Recommended }}"
+          data-track-key="{{ .TrackKey }}"></span>
+      {{ end }}
+    </div>
+  {{ end }}
   <div class="workspace-context">
     <div class="workspace-title-wrap">
       <h1 id="workspaceTitle">{{ with .LocalMedia }}{{ .OriginalName }}{{ else }}{{ with .RemoteSource }}{{ .Title }}{{ else }}{{ if .MediaURL }}Medio preparado{{ else }}No hay medio preparado{{ end }}{{ end }}{{ end }}</h1>

@@ -207,14 +207,18 @@
     $$('input[name="exportKind"]').forEach((radio) => {
       radio.addEventListener('change', updateExportKindUI);
     });
-    $('#resolutionSelect')?.addEventListener('change', syncRemoteExportSummary);
+    $('#resolutionSelect')?.addEventListener('change', () => {
+      if (state.exportContext === 'remote') syncRemoteExportSummary();
+      else if (state.remoteSource && !state.localMedia) syncRemoteTrimExportSummary();
+    });
     $('#formatSelect')?.addEventListener('change', () => {
       if (state.exportContext === 'remote') syncRemoteExportSummary();
+      else if (state.remoteSource && !state.localMedia) syncRemoteTrimExportSummary();
       else syncLocalExportSummary();
     });
     $('#confirmExportBtn')?.addEventListener('click', confirmExport);
     $('#retryExportBtn')?.addEventListener('click', () => {
-      if (state.exportContext === 'trim' && state.clientExportController?.retry) {
+      if (state.processingMode === 'client' && state.clientExportController?.retry) {
         state.clientExportController.retry();
       } else if (state.exportContext === 'remote' && state.lastDownloadFields) {
         startRemoteExport(state.lastDownloadFields, state.lastDownloadOutput);
@@ -257,6 +261,7 @@
     $('#exportErrorView')?.classList.add('is-hidden');
     $('#exportModal')?.classList.remove('is-processing');
     $('#cancelExportBtn')?.classList.add('is-hidden');
+    $('#confirmExportBtn')?.removeAttribute('disabled');
   }
 
   function updateExportKindUI() {
@@ -267,6 +272,7 @@
     const formatSelect = $('#formatSelect');
     const resolutionSelect = $('#resolutionSelect');
     const resolution = resolutionSelect?.closest('label');
+    formatSelect?.closest('label')?.classList.remove('is-hidden');
     if (!formatSelect || !resolutionSelect) return;
     const outputs = outputOptionsFor(kind);
     formatSelect.replaceChildren();
@@ -322,19 +328,23 @@
     });
   }
 
-  function parseOutputOptions() {
-    return $$('#formatsBody tr[data-output-option]').map((row) => ({
-      id: row.dataset.optionId || '',
-      kind: row.dataset.outputKind || '',
-      format: row.dataset.outputFormat || '',
-      resolution: row.dataset.outputResolution || '',
-      quality: row.dataset.outputQuality || '',
-      estimatedBytes: Number(row.dataset.estimatedBytes) || 0,
-      estimatedSize: row.dataset.estimatedSize || 'No disponible',
-      approximate: row.dataset.approximate === 'true',
-      recommended: row.dataset.recommended === 'true',
-      trackKey: row.dataset.trackKey || '',
-    })).filter((output) => output.id && output.kind && output.format);
+  function outputOptionFromElement(element) {
+    return {
+      id: element.dataset.optionId || '',
+      kind: element.dataset.outputKind || '',
+      format: element.dataset.outputFormat || '',
+      resolution: element.dataset.outputResolution || '',
+      quality: element.dataset.outputQuality || '',
+      estimatedBytes: Number(element.dataset.estimatedBytes) || 0,
+      estimatedSize: element.dataset.estimatedSize || 'No disponible',
+      approximate: element.dataset.approximate === 'true',
+      recommended: element.dataset.recommended === 'true',
+      trackKey: element.dataset.trackKey || '',
+    };
+  }
+
+  function parseOutputOptions(selector = '#formatsBody tr[data-output-option]') {
+    return $$(selector).map(outputOptionFromElement).filter((output) => output.id && output.kind && output.format);
   }
 
   function parseMediaMetadata() {
@@ -772,6 +782,7 @@
     const media = state.localMedia;
     const formatSelect = $('#formatSelect');
     const resolutionLabel = $('#resolutionSelect')?.closest('label');
+    formatSelect?.closest('label')?.classList.remove('is-hidden');
     resolutionLabel?.classList.add('is-hidden');
     formatSelect?.replaceChildren();
     if (!media) return;
@@ -788,6 +799,70 @@
     syncLocalExportSummary();
   }
 
+  function remoteTrimOutputOptions() {
+    const source = state.remoteSource;
+    if (!source) return [];
+    const kind = source.editMediaType === 'audio' ? 'audio' : 'video';
+    return (source.outputs || []).filter((output) => output.kind === kind);
+  }
+
+  function selectedRemoteTrimOutput() {
+    const outputs = remoteTrimOutputOptions();
+    const select = state.remoteSource?.editMediaType === 'audio' ? $('#formatSelect') : $('#resolutionSelect');
+    return outputs.find((output) => output.id === select?.value)
+      || outputs.find((output) => output.recommended)
+      || outputs[0]
+      || null;
+  }
+
+  function syncRemoteTrimExportSummary() {
+    const output = selectedRemoteTrimOutput();
+    if (!output) return;
+    const audio = state.remoteSource?.editMediaType === 'audio';
+    const icon = $('#localExportIcon');
+    if (icon) {
+      icon.innerHTML = audio
+        ? '<path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle>'
+        : '<path d="m22 8-6 4 6 4V8Z"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect>';
+    }
+    $('#localExportTitle').textContent = audio ? `Exportar audio ${output.format.toUpperCase()}` : 'Exportar vídeo';
+    $('#localFormatText').textContent = audio
+      ? `${output.format.toUpperCase()} · calidad final`
+      : `${output.quality || output.resolution || 'Mejor calidad'} · ${output.format.toUpperCase()}`;
+    $('#localSizeText').textContent = output.estimatedSize;
+  }
+
+  function populateRemoteTrimExport() {
+    const outputs = remoteTrimOutputOptions();
+    const audio = state.remoteSource?.editMediaType === 'audio';
+    const formatSelect = $('#formatSelect');
+    const resolutionSelect = $('#resolutionSelect');
+    const formatLabel = formatSelect?.closest('label');
+    const resolutionLabel = resolutionSelect?.closest('label');
+    formatSelect?.replaceChildren();
+    resolutionSelect?.replaceChildren();
+    formatLabel?.classList.toggle('is-hidden', !audio);
+    resolutionLabel?.classList.toggle('is-hidden', audio);
+    if (!outputs.length) {
+      $('#localExportTitle').textContent = 'Calidad final no disponible';
+      $('#localFormatText').textContent = 'Vuelve a analizar el enlace para actualizar esta sesión';
+      $('#localSizeText').textContent = '—';
+      $('#confirmExportBtn')?.setAttribute('disabled', '');
+      return;
+    }
+    const trackCount = new Set(outputs.map((output) => output.trackKey).filter((track) => track && track !== 'embedded')).size;
+    const preferred = outputs.find((output) => output.recommended) || outputs[0];
+    outputs.forEach((output) => {
+      const track = trackCount > 1 ? ` · ${output.trackKey}` : '';
+      const label = audio
+        ? `${output.format.toUpperCase()}${track} · ${output.estimatedSize}`
+        : `${output.quality || output.resolution}${track} · ${output.estimatedSize}`;
+      const select = audio ? formatSelect : resolutionSelect;
+      select?.add(new Option(label, output.id, false, output.id === preferred?.id));
+    });
+    syncRemoteTrimExportSummary();
+  }
+
   function openExport(context) {
     state.exportContext = context;
     state.pendingDownloadJob = null;
@@ -795,21 +870,27 @@
     resetExportViews();
     const remote = context === 'remote';
     const local = context === 'trim' && Boolean(state.localMedia);
+    const remoteTrim = context === 'trim' && state.processingMode === 'client' && Boolean(state.remoteSource);
     $('#remoteExportCards')?.classList.toggle('is-hidden', !remote);
     $('#localExportCard')?.classList.toggle('is-hidden', remote);
-    $('#advancedToggle')?.classList.toggle('is-hidden', !remote && !(local && state.localMedia.availableOutputs.length > 1));
+    const optionCount = remoteTrim ? remoteTrimOutputOptions().length : (local ? state.localMedia.availableOutputs.length : 0);
+    $('#advancedToggle')?.classList.toggle('is-hidden', !remote && optionCount <= 1);
     $('#advancedOptions')?.classList.add('is-hidden');
     $('#advancedToggle')?.setAttribute('aria-expanded', 'false');
     $('#trimProgressNote')?.classList.toggle('is-hidden', remote);
     if (!remote && $('#trimProgressNote span')) {
-      $('#trimProgressNote span').textContent = state.processingMode === 'client' && state.localMedia?.clientLocal
-        ? 'El archivo se procesará en este navegador y no se enviará al servidor.'
+      $('#trimProgressNote span').textContent = state.processingMode === 'client' && (state.localMedia?.clientLocal || remoteTrim)
+        ? (remoteTrim
+          ? 'El servidor solo preparará las pistas originales. El recorte y el archivo final se crearán en este navegador.'
+          : 'El archivo se procesará en este navegador y no se enviará al servidor.')
         : 'El recorte actual no publica progreso por fases. La descarga comenzará cuando ffmpeg termine.';
     }
     if (remote) {
       populateRemoteExport();
     } else if (local) {
       populateLocalExport();
+    } else if (remoteTrim) {
+      populateRemoteTrimExport();
     } else {
       const media = new URLSearchParams(location.search).get('media') || 'archivo';
       const ext = (media.split('.').pop() || '').toUpperCase();
@@ -993,9 +1074,209 @@
     }
   }
 
+  async function remoteAPIError(response, fallback) {
+    try {
+      const payload = await response.json();
+      return payload?.message || fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  async function pollRemoteMaterialization(jobID, signal, onUpdate) {
+    while (true) {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(jobID)}`, {
+        headers: { Accept: 'application/json' },
+        signal,
+      });
+      if (!response.ok) throw new Error(await remoteAPIError(response, 'No se pudo consultar la preparación del origen.'));
+      const job = await response.json();
+      onUpdate?.(job);
+      if (job.state === 'done') return job;
+      if (job.state === 'error') throw new Error(job.message || 'No se pudo preparar el origen.');
+      if (job.state === 'cancelled') throw Object.assign(new Error(job.message || 'La operación se ha cancelado.'), { code: 'cancelled' });
+      await wait(800);
+      if (signal.aborted) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
+    }
+  }
+
+  function setRemoteClientExportPhase(phase, message = '') {
+    const downloading = phase === 'source' || phase === 'transfer';
+    const processing = ['loading', 'loaded', 'preparing', 'processing', 'reading', 'creating-blob', 'waiting-cleanup'].includes(phase);
+    $('#downloadPhase')?.classList.toggle('is-active', downloading);
+    $('#downloadPhase')?.classList.toggle('is-done', processing || phase === 'done');
+    $('#processPhase')?.classList.toggle('is-active', processing);
+    $('#processPhase')?.classList.toggle('is-done', phase === 'done');
+    if (!message) return;
+    if (downloading) $('#downloadPhaseLabel').textContent = message;
+    else $('#processPhaseLabel').textContent = message;
+  }
+
+  async function fetchRemoteArtifact(artifact, signal, onProgress) {
+    const response = await fetch(artifact.url, { signal });
+    if (!response.ok) throw new Error(await remoteAPIError(response, `No se pudo transferir la pista de ${artifact.role}.`));
+    const total = Number(response.headers.get('Content-Length')) || Number(artifact.sizeBytes) || 0;
+    if (!response.body?.getReader) {
+      const blob = await response.blob();
+      onProgress?.(blob.size, total || blob.size);
+      return new File([blob], `remote-${artifact.role}.${artifact.container}`, { type: artifact.mimeType || blob.type });
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress?.(loaded, total);
+    }
+    const blob = new Blob(chunks, { type: artifact.mimeType || 'application/octet-stream' });
+    return new File([blob], `remote-${artifact.role}.${artifact.container}`, { type: artifact.mimeType || blob.type });
+  }
+
+  async function startRemoteClientTrimExport(request) {
+    const source = state.remoteSource;
+    const output = request.output;
+    if (!source?.sourceId || !output?.id) {
+      showToast('La sesión remota o la calidad elegida ya no está disponible.', 'error');
+      return;
+    }
+
+    releasePendingClientDownload();
+    $('#exportOptionsView')?.classList.add('is-hidden');
+    $('#exportErrorView')?.classList.add('is-hidden');
+    $('#exportSuccessView')?.classList.add('is-hidden');
+    $('#exportProgressView')?.classList.remove('is-hidden');
+    $('#exportModal')?.classList.add('is-processing');
+    $('#cancelExportBtn')?.classList.remove('is-hidden');
+    $('#downloadPhaseLabel').textContent = 'Preparando origen de máxima calidad';
+    $('#processPhaseLabel').textContent = 'Recortando en este navegador';
+    $('#exportProgressFill').style.width = '0%';
+    $('#exportProgressPercent').textContent = '0 %';
+    $('#progressFileName').textContent = `${source.title || 'mediaflow'}.${output.format}`;
+    setRemoteClientExportPhase('source');
+
+    let processor = null;
+    let materializationJobID = '';
+    let cancelled = false;
+    const transferController = new AbortController();
+    const controller = {
+      cancel() {
+        cancelled = true;
+        transferController.abort();
+        processor?.cancel();
+        if (materializationJobID) {
+          fetch(`/api/jobs/${encodeURIComponent(materializationJobID)}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+        }
+      },
+      retry: () => startRemoteClientTrimExport(request),
+    };
+    state.clientExportController = controller;
+
+    try {
+      const materializationResponse = await fetch(`/api/sources/${encodeURIComponent(source.sourceId)}/materializations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ purpose: 'export', optionId: output.id }),
+        signal: transferController.signal,
+      });
+      if (!materializationResponse.ok) {
+        throw new Error(await remoteAPIError(materializationResponse, 'No se pudo preparar la calidad final.'));
+      }
+      let job = await materializationResponse.json();
+      materializationJobID = job.id;
+      if (!materializationJobID) throw new Error('El backend no devolvió el trabajo de materialización.');
+      if (job.state !== 'done') {
+        job = await pollRemoteMaterialization(materializationJobID, transferController.signal, (progress) => {
+          const percent = clamp(Number(progress.percent) || 0, 0, 100);
+          $('#exportProgressFill').style.width = `${percent}%`;
+          $('#exportProgressPercent').textContent = `${Math.round(percent)} %`;
+          setRemoteClientExportPhase('source', progress.message || 'Preparando origen de máxima calidad…');
+        });
+      }
+      const artifacts = Array.isArray(job.artifacts) ? job.artifacts : [];
+      if (!artifacts.length) throw new Error('El backend no devolvió las pistas preparadas.');
+
+      setRemoteClientExportPhase('transfer', 'Transfiriendo pistas al navegador…');
+      const expectedTotal = artifacts.reduce((sum, artifact) => sum + (Number(artifact.sizeBytes) || 0), 0);
+      let completedBytes = 0;
+      const files = new Map();
+      for (const artifact of artifacts) {
+        const file = await fetchRemoteArtifact(artifact, transferController.signal, (loaded, total) => {
+          const denominator = expectedTotal || (completedBytes + total);
+          const percent = denominator > 0 ? clamp((completedBytes + loaded) / denominator * 100, 0, 100) : 0;
+          $('#exportProgressFill').style.width = `${percent}%`;
+          $('#exportProgressPercent').textContent = `${Math.round(percent)} %`;
+        });
+        files.set(artifact.id, file);
+        completedBytes += Number(artifact.sizeBytes) || file.size;
+      }
+      if (cancelled) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
+
+      const mediaArtifact = artifacts.find((artifact) => artifact.role === 'media');
+      const videoArtifact = artifacts.find((artifact) => artifact.role === 'video');
+      const audioArtifact = artifacts.find((artifact) => artifact.role === 'audio');
+      const primaryArtifact = mediaArtifact || videoArtifact || audioArtifact;
+      const primaryFile = files.get(primaryArtifact?.id);
+      if (!primaryArtifact || !primaryFile) throw new Error('No se pudo identificar la pista principal.');
+      const separateAudioFile = videoArtifact && audioArtifact ? files.get(audioArtifact.id) : null;
+      const targetAudioCodec = { mp3: 'mp3', m4a: 'aac', opus: 'opus' }[output.format] || '';
+      const sourceAudioCodec = primaryArtifact.audioCodec || audioArtifact?.audioCodec || '';
+      const operation = output.kind === 'audio' && targetAudioCodec !== sourceAudioCodec ? 'audio-convert' : 'fast-cut';
+
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js'));
+      state.clientMediaProcessor = processor;
+      const result = await processor.process({
+        input: primaryFile,
+        audioInput: separateAudioFile,
+        operation,
+        mode: 'single',
+        requestedFormat: output.format,
+        duration: request.duration,
+        start: request.start,
+        end: request.end,
+        audioCodec: targetAudioCodec || 'aac',
+        inputVideoCodec: primaryArtifact.videoCodec || 'none',
+        inputAudioCodec: sourceAudioCodec || 'none',
+        inputContainer: primaryArtifact.container,
+        onProgress: ({ progress }) => {
+          const percent = clamp((Number(progress) || 0) * 100, 0, 100);
+          $('#exportProgressFill').style.width = `${percent}%`;
+          $('#exportProgressPercent').textContent = `${Math.round(percent)} %`;
+        },
+        onStatus: ({ phase, message }) => setRemoteClientExportPhase(phase, message),
+      });
+      const url = URL.createObjectURL(result.blob);
+      state.pendingClientDownload = { url, fileName: result.fileName, blob: result.blob };
+      state.clientExportController = null;
+      setRemoteClientExportPhase('done', 'Archivo listo');
+      $('#exportProgressFill').style.width = '100%';
+      $('#exportProgressPercent').textContent = '100 %';
+      $('#exportProgressView')?.classList.add('is-hidden');
+      $('#exportSuccessView')?.classList.remove('is-hidden');
+      $('#exportModal')?.classList.remove('is-processing');
+      $('#cancelExportBtn')?.classList.add('is-hidden');
+      $('#successFileName').textContent = result.fileName;
+      $('#saveFileBtn')?.focus();
+    } catch (error) {
+      const wasCancelled = cancelled || transferController.signal.aborted || error?.code === 'cancelled' || error?.name === 'AbortError';
+      state.clientExportController = { cancel() {}, retry: () => startRemoteClientTrimExport(request) };
+      $('#exportProgressView')?.classList.add('is-hidden');
+      $('#exportErrorView')?.classList.remove('is-hidden');
+      $('#exportModal')?.classList.remove('is-processing');
+      $('#cancelExportBtn')?.classList.add('is-hidden');
+      $('#exportErrorText').textContent = wasCancelled
+        ? 'La exportación se ha cancelado. La previsualización y el corte siguen disponibles.'
+        : (error?.message || 'No se pudo procesar el medio remoto en este navegador.');
+    }
+  }
+
   function confirmExport() {
     if (state.exportContext === 'trim') {
-      const output = state.localMedia ? ($('#formatSelect')?.value || 'original') : '';
+      const output = state.localMedia
+        ? ($('#formatSelect')?.value || 'original')
+        : (state.remoteSource ? selectedRemoteTrimOutput() : '');
       if (!state.trim?.submitTrim(output)) return;
       if (state.processingMode === 'client') return;
       closeModal();
@@ -1005,6 +1286,16 @@
     try {
       const kind = $('input[name="exportKind"]:checked')?.value || 'video';
       const request = buildRemoteDownloadFields(kind);
+      if (state.processingMode === 'client' && state.remoteSource?.sourceId) {
+        state.remoteSource.editMediaType = kind;
+        startRemoteClientTrimExport({
+          output: request.output,
+          start: 0,
+          end: state.remoteSource.durationSeconds,
+          duration: state.remoteSource.durationSeconds,
+        });
+        return;
+      }
       startRemoteExport(request.fields, request.output);
     } catch (error) {
       showToast(error.message, 'error');
@@ -1042,7 +1333,9 @@
     setURLLoading(false);
     $('#urlInputShell')?.classList.remove('is-error');
     applyMediaMetadata(state.metadata);
-    state.remoteSource = state.processingMode === 'client' ? state.metadata : null;
+    state.remoteSource = state.processingMode === 'client' && state.metadata
+      ? { ...state.metadata, outputs: [...state.outputs] }
+      : null;
     $('#sourceScreen')?.classList.add('is-hidden');
     $('#mediaResult')?.classList.remove('is-hidden');
     $('#newJobBtn')?.classList.remove('is-hidden');
@@ -1395,6 +1688,7 @@
       title: workspace.dataset.remoteTitle || 'Medio remoto',
       durationSeconds: Number(workspace.dataset.remoteDurationSeconds) || 0,
       expiresAt: workspace.dataset.remoteExpiresAt || '',
+      outputs: parseOutputOptions('#remoteExportOptions [data-remote-output-option]'),
     } : null;
     if (remoteSource) state.remoteSource = remoteSource;
     if (clientLocal && (!clientSession?.file || !clientSession.objectURL)) {
@@ -1402,6 +1696,7 @@
       return;
     }
     const isAudio = workspace.dataset.audio === 'true';
+    if (remoteSource) remoteSource.editMediaType = isAudio ? 'audio' : 'video';
     const media = clientSession?.file?.name || remoteSource?.title || new URLSearchParams(location.search).get('media') || workspace.dataset.mediaUrl.split('/').pop();
     state.localMedia = clientSession ? {
       ...clientSession.metadata,
@@ -1880,20 +2175,19 @@
 
     function submitTrim(output = '') {
       if (state.processingMode === 'client') {
-        if (!state.clientLocalSession?.file) {
-          showToast('La exportación en navegador de medios remotos se conectará en una fase posterior.', 'error');
-          return false;
-        }
         if (!(duration > 0 && selectionEnd > selectionStart)) {
           showToast('No hay un rango de corte válido.', 'error');
           return false;
         }
-        startClientTrimExport({
-          output: output || 'original',
-          start: selectionStart,
-          end: selectionEnd,
-          duration,
-        });
+        const request = { output: output || 'original', start: selectionStart, end: selectionEnd, duration };
+        if (state.clientLocalSession?.file) {
+          startClientTrimExport(request);
+        } else if (remoteSource && output?.id) {
+          startRemoteClientTrimExport(request);
+        } else {
+          showToast('La sesión remota o su catálogo de exportación ya no está disponible. Analiza de nuevo el enlace.', 'error');
+          return false;
+        }
         return true;
       }
       if (!(duration > 0 && selectionEnd > selectionStart && media)) {

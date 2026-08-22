@@ -23,18 +23,19 @@ import (
 )
 
 type Server struct {
-	mux            *http.ServeMux
-	templates      map[string]*template.Template
-	staticFS       http.Handler
-	jobs           *jobStore
-	media          *localMediaStore
-	remote         *remoteSourceStore
-	remoteRunner   remoteDownloadRunner
-	remoteSlots    chan struct{}
-	probeFile      func(context.Context, string, string) (uploadedMediaProbe, error)
-	ffmpegLab      bool
-	processingMode ProcessingMode
-	stagingDir     string
+	mux                    *http.ServeMux
+	templates              map[string]*template.Template
+	staticFS               http.Handler
+	jobs                   *jobStore
+	media                  *localMediaStore
+	remote                 *remoteSourceStore
+	remoteRunner           remoteDownloadRunner
+	remoteSlots            chan struct{}
+	remoteMaterializations sync.Mutex
+	probeFile              func(context.Context, string, string) (uploadedMediaProbe, error)
+	ffmpegLab              bool
+	processingMode         ProcessingMode
+	stagingDir             string
 }
 
 func NewServer() *Server {
@@ -1344,6 +1345,7 @@ type jobStatus struct {
 	ID         string                     `json:"id"`
 	Operation  string                     `json:"operation,omitempty"`
 	SourceID   string                     `json:"sourceId,omitempty"`
+	OptionID   string                     `json:"optionId,omitempty"`
 	ArtifactID string                     `json:"artifactId,omitempty"`
 	State      string                     `json:"state"`   // pending|running|done|error|cancelled
 	Percent    float64                    `json:"percent"` // 0..100
