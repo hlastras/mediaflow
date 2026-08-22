@@ -1,0 +1,132 @@
+{{ define "ffmpeg_lab" }}{{ template "base" . }}{{ end }}
+
+{{ define "content" }}
+<section class="ffmpeg-lab" id="ffmpegLab">
+  <header class="lab-heading">
+    <div>
+      <span class="todo-chip">Piloto técnico · no producción</span>
+      <h1>FFmpeg en el navegador</h1>
+      <p>Valida rendimiento, memoria, compatibilidad y cancelación antes de trasladar la exportación de la Raspberry al cliente.</p>
+    </div>
+    <a class="btn secondary" href="/">Volver a MediaFlow</a>
+  </header>
+
+  <div class="lab-warning" id="labIsolationWarning" role="status">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>
+    <span id="labIsolationText">Comprobando capacidades del navegador…</span>
+  </div>
+
+  <div class="lab-grid">
+    <form class="lab-card lab-controls" id="labForm">
+      <h2>Prueba</h2>
+      <label class="lab-file">
+        <span>Archivo local</span>
+        <input id="labFile" type="file" accept="video/*,audio/*,.mp4,.webm,.mp3,.wav,.m4a,.opus" required />
+        <small id="labFileMeta">El archivo no se sube al servidor.</small>
+      </label>
+
+      <div class="lab-fields two-columns">
+        <label>Núcleo
+          <select id="labMode">
+            <option value="auto">Automático</option>
+            <option value="multi">Multihilo</option>
+            <option value="single">Monohilo</option>
+          </select>
+        </label>
+        <label>Hilos de vídeo
+          <select id="labThreads" aria-describedby="labThreadsHelp"></select>
+          <small id="labThreadsHelp">Solo se aplica al codificador de vídeo multihilo.</small>
+        </label>
+      </div>
+
+      <div class="lab-fields">
+        <label>Operación
+          <select id="labOperation">
+            <option value="fast-cut">Recorte rápido · sin recodificar</option>
+            <option value="audio-convert">Convertir solo audio</option>
+            <option value="video-transcode">Recodificar vídeo</option>
+            <option value="burn-subtitles">Quemar SRT de prueba</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="lab-fields two-columns">
+        <label>Códec de vídeo
+          <select id="labVideoCodec" aria-describedby="labVideoCodecHelp">
+            <option value="h264">H.264 · libx264</option>
+            <option value="h265">H.265/HEVC · libx265 · experimental</option>
+            <option value="vp9">VP9 · libvpx-vp9 · experimental</option>
+            <option value="vp8">VP8 · libvpx</option>
+          </select>
+          <small id="labVideoCodecHelp">El contenedor se elige automáticamente.</small>
+        </label>
+        <label>Códec de audio
+          <select id="labAudioCodec" aria-describedby="labAudioCodecHelp"></select>
+          <small id="labAudioCodecHelp">Solo se muestran combinaciones compatibles.</small>
+        </label>
+      </div>
+      <p class="lab-field-note">El formulario valida el contenedor; el soporte real de cada códec y núcleo es precisamente parte de esta prueba.</p>
+
+      <div class="lab-fields two-columns">
+        <label>Inicio (segundos)<input id="labStart" type="number" min="0" step="0.001" value="0" required /></label>
+        <label>Fin (segundos)<input id="labEnd" type="number" min="0" step="0.001" placeholder="Duración" required /></label>
+      </div>
+
+      <label class="lab-subtitles is-hidden" id="labSubtitleField">SRT de prueba
+        <textarea id="labSubtitles" rows="6" spellcheck="false">1
+00:00:00,000 --> 00:00:03,000
+Subtítulos procesados en este navegador.
+
+2
+00:00:03,000 --> 00:00:06,000
+La Raspberry no recodifica este vídeo.</textarea>
+      </label>
+
+      <div class="lab-actions">
+        <button class="btn primary" id="labRun" type="submit">Ejecutar prueba</button>
+        <button class="btn destructive" id="labCancel" type="button" disabled>Cancelar</button>
+      </div>
+    </form>
+
+    <section class="lab-card lab-runtime" aria-live="polite">
+      <h2>Ejecución</h2>
+      <div class="lab-status"><span class="status-dot" id="labStatusDot"></span><strong id="labStatus">Esperando un archivo</strong></div>
+      <div class="lab-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="labProgress"><i id="labProgressFill"></i></div>
+      <div class="lab-metrics" id="labCurrentMetrics">
+        <span><small>Núcleo</small><strong id="labMetricMode">—</strong></span>
+        <span><small>Hilos vídeo</small><strong id="labMetricThreads">—</strong></span>
+        <span><small>Códec vídeo</small><strong id="labMetricVideoCodec">—</strong></span>
+        <span><small>Códec audio</small><strong id="labMetricAudioCodec">—</strong></span>
+        <span><small>Carga</small><strong id="labMetricLoad">—</strong></span>
+        <span><small>Preparación</small><strong id="labMetricPrepare">—</strong></span>
+        <span><small>FFmpeg</small><strong id="labMetricProcess">—</strong></span>
+        <span><small>Leer salida</small><strong id="labMetricRead">—</strong></span>
+        <span><small>Crear descarga</small><strong id="labMetricBlob">—</strong></span>
+        <span><small>Otros frontend</small><strong id="labMetricOverhead">—</strong></span>
+        <span><small>Hasta descarga</small><strong id="labMetricReady">—</strong></span>
+        <span><small>Factor tiempo real</small><strong id="labMetricFactor">—</strong></span>
+        <span><small>Pico heap JS aprox.</small><strong id="labMetricMemory">—</strong></span>
+        <span><small>Tamaño salida</small><strong id="labMetricOutput">—</strong></span>
+      </div>
+      <a class="btn secondary full-width is-hidden" id="labDownload" download>Guardar resultado</a>
+      <details class="lab-log">
+        <summary>Registro técnico</summary>
+        <pre id="labLog"></pre>
+      </details>
+    </section>
+  </div>
+
+  <section class="lab-card lab-history">
+    <div class="lab-section-heading">
+      <div><h2>Resultados de este navegador</h2><p>Se guardan únicamente en el almacenamiento local para comparar tamaños y operaciones.</p></div>
+      <div><button class="btn secondary" id="labExportResults" type="button">Exportar JSON</button><button class="btn ghost" id="labClearResults" type="button">Vaciar</button></div>
+    </div>
+    <div class="lab-table-wrap">
+      <table>
+        <thead><tr><th>Fecha</th><th>Navegador</th><th>Operación</th><th>Núcleo</th><th>Hilos</th><th>Vídeo</th><th>Audio</th><th>Entrada</th><th>Duración</th><th>FFmpeg</th><th>Otros frontend</th><th>Hasta descarga</th><th>Factor</th><th>Memoria</th><th>Resultado</th></tr></thead>
+        <tbody id="labResults"><tr><td colspan="15">Todavía no hay mediciones.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</section>
+{{ end }}

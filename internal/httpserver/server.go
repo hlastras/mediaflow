@@ -29,6 +29,7 @@ type Server struct {
 	jobs      *jobStore
 	media     *localMediaStore
 	probeFile func(context.Context, string, string) (uploadedMediaProbe, error)
+	ffmpegLab bool
 }
 
 func NewServer() *Server {
@@ -45,15 +46,21 @@ func NewServer() *Server {
 	s.jobs = newJobStore()
 	s.media = newLocalMediaStore(stagingRoot())
 	s.probeFile = probeUploadedMedia
+	s.ffmpegLab = envEnabled("MEDIAFLOW_FFMPEG_LAB")
 
 	s.routes()
 	return s
 }
 
 func (s *Server) routes() {
-	s.mux.Handle("/static/", http.StripPrefix("/static/", s.staticFS))
+	staticHandler := http.StripPrefix("/static/", s.staticFS)
+	s.mux.Handle("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setStaticAssetHeaders(w.Header(), r.URL.Path)
+		staticHandler.ServeHTTP(w, r)
+	}))
 	s.mux.HandleFunc("/", s.handleHome)
 	s.mux.HandleFunc("/trim", s.handleTrim)
+	s.mux.HandleFunc("/internal/ffmpeg-lab", s.handleFFmpegLab)
 	s.mux.HandleFunc("/api/formats", s.handleFormats)
 	s.mux.HandleFunc("/api/download", s.handleDownload)
 	s.mux.HandleFunc("/api/download/start", s.handleDownloadStart)
@@ -66,7 +73,24 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/media/", s.handleMedia)
 }
 
+func setStaticAssetHeaders(header http.Header, path string) {
+	if strings.HasSuffix(strings.ToLower(path), ".wasm") {
+		header.Set("Content-Type", "application/wasm")
+	}
+	if strings.HasPrefix(path, "/static/vendor/") {
+		header.Set("Cache-Control", "public, max-age=31536000, immutable")
+		header.Set("Cross-Origin-Resource-Policy", "same-origin")
+	}
+	if strings.HasPrefix(path, "/static/vendor/ffmpeg/") {
+		header.Set("Cross-Origin-Embedder-Policy", "require-corp")
+	}
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/internal/ffmpeg-lab" {
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -77,6 +101,29 @@ type pageData struct {
 	LocalMedia       *localMedia
 	MediaSize        string
 	AvailableOutputs string
+	FFmpegLab        bool
+}
+
+func envEnabled(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) handleFFmpegLab(w http.ResponseWriter, r *http.Request) {
+	if !s.ffmpegLab || r.Method != http.MethodGet {
+		http.NotFound(w, r)
+		return
+	}
+	t := s.templates["ffmpeg_lab"]
+	data := pageData{Title: "MediaFlow – Laboratorio FFmpeg WASM", FFmpegLab: true}
+	if err := t.ExecuteTemplate(w, "base", data); err != nil {
+		log.Printf("template render FFmpeg lab: %v", err)
+		http.Error(w, "template error", http.StatusInternalServerError)
+	}
 }
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
@@ -161,9 +208,18 @@ func mustBuildTemplates(base string) map[string]*template.Template {
 		log.Fatal(err)
 	}
 
+	ffmpegLabT, err := baseT.Clone()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := ffmpegLabT.ParseFiles(filepath.Join(base, "pages", "ffmpeg_lab.html")); err != nil {
+		log.Fatal(err)
+	}
+
 	return map[string]*template.Template{
-		"home": homeT,
-		"trim": trimT,
+		"home":       homeT,
+		"trim":       trimT,
+		"ffmpeg_lab": ffmpegLabT,
 	}
 }
 

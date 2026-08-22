@@ -22,6 +22,7 @@
   </div>
   {{ template "app_modals" . }}
   <script src="/static/js/app.js"></script>
+  {{ if .FFmpegLab }}<script type="module" src="/static/js/ffmpeg-lab.js"></script>{{ end }}
 </body>
 </html>
 {{ end }}

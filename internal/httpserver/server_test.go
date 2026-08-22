@@ -1,6 +1,70 @@
 package httpserver
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestEnvEnabled(t *testing.T) {
+	for _, value := range []string{"1", "true", "TRUE", "yes", "on"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("MEDIAFLOW_TEST_FLAG", value)
+			if !envEnabled("MEDIAFLOW_TEST_FLAG") {
+				t.Fatalf("envEnabled() = false for %q", value)
+			}
+		})
+	}
+	t.Setenv("MEDIAFLOW_TEST_FLAG", "false")
+	if envEnabled("MEDIAFLOW_TEST_FLAG") {
+		t.Fatal("envEnabled() = true for false")
+	}
+}
+
+func TestFFmpegLabIsHiddenUnlessEnabled(t *testing.T) {
+	server := &Server{ffmpegLab: false}
+	request := httptest.NewRequest(http.MethodGet, "/internal/ffmpeg-lab", nil)
+	response := httptest.NewRecorder()
+
+	server.handleFFmpegLab(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}
+
+func TestFFmpegLabResponseEnablesCrossOriginIsolation(t *testing.T) {
+	server := &Server{mux: http.NewServeMux()}
+	request := httptest.NewRequest(http.MethodGet, "/internal/ffmpeg-lab", nil)
+	response := httptest.NewRecorder()
+
+	server.ServeHTTP(response, request)
+
+	if got := response.Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
+		t.Fatalf("COOP = %q, want same-origin", got)
+	}
+	if got := response.Header().Get("Cross-Origin-Embedder-Policy"); got != "require-corp" {
+		t.Fatalf("COEP = %q, want require-corp", got)
+	}
+}
+
+func TestFFmpegAssetsHaveWASMAndWorkerHeaders(t *testing.T) {
+	header := make(http.Header)
+	setStaticAssetHeaders(header, "/static/vendor/ffmpeg/core-0.12.10/ffmpeg-core.wasm")
+
+	if got := header.Get("Content-Type"); got != "application/wasm" {
+		t.Fatalf("Content-Type = %q, want application/wasm", got)
+	}
+	if got := header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	if got := header.Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+		t.Fatalf("CORP = %q, want same-origin", got)
+	}
+	if got := header.Get("Cross-Origin-Embedder-Policy"); got != "require-corp" {
+		t.Fatalf("COEP = %q, want require-corp", got)
+	}
+}
 
 func TestBuildMediaMetadataUsesExtractorData(t *testing.T) {
 	result := ytDlpResult{
