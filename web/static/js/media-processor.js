@@ -185,8 +185,9 @@ function operationArgs({
       return [
         ...rangeBeforeInput,
         '-i', inputPath,
+        ...(audioInputPath ? [...rangeBeforeInput, '-i', audioInputPath] : []),
         ...rangeAfterInput,
-        '-map', '0:v:0', '-map', '0:a:0?',
+        '-map', '0:v:0', '-map', audioInputPath ? '1:a:0?' : '0:a:0?',
         ...videoEncoding,
         ...audioEncoding,
         ...containerFinish,

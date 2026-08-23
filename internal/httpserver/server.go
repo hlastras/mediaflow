@@ -137,6 +137,8 @@ func setStaticAssetHeaders(header http.Header, path string) {
 	if strings.HasPrefix(path, "/static/vendor/") {
 		header.Set("Cache-Control", "public, max-age=31536000, immutable")
 		header.Set("Cross-Origin-Resource-Policy", "same-origin")
+	} else if strings.HasPrefix(path, "/static/") {
+		header.Set("Cache-Control", "no-cache")
 	}
 	if strings.HasPrefix(path, "/static/vendor/ffmpeg/") {
 		header.Set("Cross-Origin-Embedder-Policy", "require-corp")
@@ -279,9 +281,14 @@ func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 	if isHTMX(r) {
 		tmpl = "content"
 	}
-	if err := t.ExecuteTemplate(w, tmpl, data); err != nil {
+	var rendered bytes.Buffer
+	if err := t.ExecuteTemplate(&rendered, tmpl, data); err != nil {
 		log.Printf("template render /trim: %v", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	if _, err := w.Write(rendered.Bytes()); err != nil {
+		log.Printf("template response /trim: %v", err)
 	}
 }
 

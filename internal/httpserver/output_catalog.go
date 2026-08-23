@@ -17,6 +17,8 @@ type outputOptionVM struct {
 	OptionID       string
 	Kind           string
 	Format         string
+	VideoCodec     string
+	AudioCodec     string
 	Resolution     string
 	Quality        string
 	EstimatedBytes int64
@@ -270,7 +272,7 @@ func buildVideoOutputOptions(items []formatVM, tracks []audioTrackFormats, durat
 		if len(tracks) == 0 {
 			selection := mediaSelection{Kind: "video", FormatID: video.ID, Container: "mp4"}
 			bytes, approximate, known := estimateFormatBytes(video, durationSeconds)
-			options = append(options, newVideoOutputOption(selection, video, "embedded", bytes, approximate || known, known, index == 0))
+			options = append(options, newVideoOutputOption(selection, video, normalizeAudioCodec(video.ACodec), "embedded", bytes, approximate || known, known, index == 0))
 			continue
 		}
 		for _, track := range tracks {
@@ -286,13 +288,13 @@ func buildVideoOutputOptions(items []formatVM, tracks []audioTrackFormats, durat
 				bytes = videoBytes + audioBytes
 			}
 			selection := mediaSelection{Kind: "video", VideoID: video.ID, AudioID: audio.ID, Container: "mp4"}
-			options = append(options, newVideoOutputOption(selection, video, track.Key, bytes, videoApproximate || audioApproximate || known, known, index == 0))
+			options = append(options, newVideoOutputOption(selection, video, normalizeAudioCodec(audio.ACodec), track.Key, bytes, videoApproximate || audioApproximate || known, known, index == 0))
 		}
 	}
 	return options
 }
 
-func newVideoOutputOption(selection mediaSelection, video formatVM, trackKey string, bytes int64, approximate, known, recommended bool) outputOptionVM {
+func newVideoOutputOption(selection mediaSelection, video formatVM, audioCodec, trackKey string, bytes int64, approximate, known, recommended bool) outputOptionVM {
 	_, height := parseResolution(video.Resolution)
 	quality := fmt.Sprintf("%dp", height)
 	if video.FPS != "" {
@@ -302,6 +304,8 @@ func newVideoOutputOption(selection mediaSelection, video formatVM, trackKey str
 		OptionID:       encodeOutputOption(selection),
 		Kind:           "video",
 		Format:         "mp4",
+		VideoCodec:     normalizeVideoCodec(video.VCodec),
+		AudioCodec:     audioCodec,
 		Resolution:     video.Resolution,
 		Quality:        quality,
 		EstimatedBytes: bytes,
@@ -343,6 +347,8 @@ func buildAudioOutputOptions(tracks []audioTrackFormats, durationSeconds float64
 				OptionID:       encodeOutputOption(selection),
 				Kind:           "audio",
 				Format:         target,
+				VideoCodec:     codecNone,
+				AudioCodec:     normalizeAudioCodec(source.ACodec),
 				Quality:        strings.ToUpper(target),
 				EstimatedBytes: bytes,
 				EstimatedSize:  outputSizeLabel(bytes, approximate, known),

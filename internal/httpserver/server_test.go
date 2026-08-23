@@ -1,11 +1,40 @@
 package httpserver
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestTrimTemplateRendersRemoteExportCodecMetadata(t *testing.T) {
+	server := &Server{
+		templates:      mustBuildTemplates(filepath.Join("..", "..", "web", "templates")),
+		processingMode: ProcessingModeClient,
+	}
+	data := server.page("MediaFlow – Cortar")
+	data.RemoteSource = &remoteSourceManifest{
+		ExportOptions: []remoteExportOptionPlan{{
+			OptionID: "mf1_test",
+			Kind:     "video",
+			Format:   "mp4",
+			Tracks: []remoteExportTrackPlan{
+				{Role: "video", VideoCodec: "h264"},
+				{Role: "audio", AudioCodec: "aac"},
+			},
+		}},
+	}
+
+	var rendered bytes.Buffer
+	if err := server.templates["trim"].ExecuteTemplate(&rendered, "content", data); err != nil {
+		t.Fatalf("render remote trim: %v", err)
+	}
+	if body := rendered.String(); !strings.Contains(body, `data-video-codec="h264"`) || !strings.Contains(body, `data-audio-codec="aac"`) {
+		t.Fatalf("remote codec metadata missing from trim template: %s", body)
+	}
+}
 
 func TestEnvEnabled(t *testing.T) {
 	for _, value := range []string{"1", "true", "TRUE", "yes", "on"} {
@@ -111,6 +140,15 @@ func TestFFmpegAssetsHaveWASMAndWorkerHeaders(t *testing.T) {
 	}
 	if got := header.Get("Cross-Origin-Embedder-Policy"); got != "require-corp" {
 		t.Fatalf("COEP = %q, want require-corp", got)
+	}
+}
+
+func TestApplicationAssetsMustRevalidate(t *testing.T) {
+	header := make(http.Header)
+	setStaticAssetHeaders(header, "/static/js/app.js")
+
+	if got := header.Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("Cache-Control = %q, want no-cache", got)
 	}
 }
 

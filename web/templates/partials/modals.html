@@ -29,6 +29,29 @@
         </div>
       </div>
 
+      <section class="client-export-settings is-hidden" id="clientExportSettings" aria-labelledby="clientExportModeTitle">
+        <div class="client-export-heading">
+          <strong id="clientExportModeTitle">Tipo de corte</strong>
+          <span class="capacity-badge" id="clientCapacityBadge">Analizando dispositivo…</span>
+        </div>
+        <div class="precision-selector" id="precisionSelector">
+          <label class="precision-option is-selected" data-precision-option="fast">
+            <input type="radio" name="exportPrecision" value="fast" checked />
+            <span><strong>Rápido</strong><small>Conserva los códecs. El inicio puede ajustarse al fotograma clave más cercano.</small></span>
+          </label>
+          <label class="precision-option" data-precision-option="precise">
+            <input type="radio" name="exportPrecision" value="precise" />
+            <span><strong>Preciso</strong><small>Recodifica a MP4 H.264/AAC para respetar exactamente el corte.</small></span>
+          </label>
+        </div>
+        <dl class="export-estimate" id="clientExportEstimate">
+          <div><dt>Tiempo</dt><dd id="clientEstimateTime">—</dd></div>
+          <div><dt>Salida</dt><dd id="clientEstimateSize">—</dd></div>
+          <div><dt>Memoria</dt><dd id="clientEstimateMemory">—</dd></div>
+        </dl>
+        <p class="client-export-message" id="clientExportMessage" role="status"></p>
+      </section>
+
       <button class="advanced-toggle" id="advancedToggle" type="button" aria-expanded="false">
         <span>Opciones avanzadas</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>

@@ -17,6 +17,8 @@
   data-remote-audio-preview-codec="{{ .AudioPreview.AudioCodec }}"
   data-remote-title="{{ .Title }}"
   data-remote-duration-seconds="{{ .DurationSeconds }}"
+  data-remote-width="{{ .Width }}"
+  data-remote-height="{{ .Height }}"
   data-remote-expires-at="{{ .ExpiresAt.Format "2006-01-02T15:04:05Z07:00" }}"{{ end }}
   {{ with .LocalMedia }}data-media-id="{{ .MediaID }}"
   data-original-name="{{ .OriginalName }}"
@@ -38,6 +40,8 @@
           data-option-id="{{ .OptionID }}"
           data-output-kind="{{ .Kind }}"
           data-output-format="{{ .Format }}"
+          data-video-codec="{{ .VideoCodec }}"
+          data-audio-codec="{{ .AudioCodec }}"
           data-output-resolution="{{ .Resolution }}"
           data-output-quality="{{ .Quality }}"
           data-estimated-bytes="{{ .EstimatedBytes }}"

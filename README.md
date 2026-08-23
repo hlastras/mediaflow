@@ -20,7 +20,7 @@ evitar mezclar ambos motores silenciosamente. El modo activo se publica en
 `<html data-processing-mode="…">` y, en modo cliente, las páginas reciben las
 cabeceras COOP/COEP necesarias para `SharedArrayBuffer`.
 
-Las Fases 1 a 4 aportan la configuración, la política de capacidades, el motor
+Las Fases 1 a 5 aportan la configuración, la política de capacidades, el motor
 WASM endurecido y los flujos local, de previsualización y de exportación remota. En modo `client`, un archivo
 local se inspecciona y permanece en la pestaña mediante una URL `blob:`: no se
 llama a `/api/upload`. El recorte rápido, la extracción/conversión de audio, el
@@ -45,6 +45,17 @@ sin recodificarlas y el navegador las transfiere, recorta, combina cuando sea
 necesario y guarda el resultado localmente. El resultado final nunca se sube al
 servidor. Tanto la descarga directa de P2 como el recorte de P3 usan este flujo
 en modo cliente.
+
+La exportación cliente distingue dos modos para vídeo: **Rápido** conserva los
+streams H.264/AAC y puede ajustar el inicio al fotograma clave más próximo;
+**Preciso** recodifica a MP4 H.264/AAC. Si la fuente usa VP8, VP9, H.265 u otra
+combinación no adecuada para un MP4 ampliamente compatible, MediaFlow fuerza
+la recodificación. Para audio se puede conservar o convertir a MP3, M4A/AAC y
+Opus. El modal estima tiempo, tamaño de salida y memoria, clasifica el
+dispositivo con la RAM/hilos que publica el navegador y bloquea trabajos que
+superan sus límites conservadores. La recodificación de vídeo utiliza como
+máximo tres hilos; los recortes por copia y las conversiones de audio usan el
+núcleo monohilo para evitar el coste de memoria del núcleo multihilo.
 
 El staging remoto se puede ajustar con estas variables:
 

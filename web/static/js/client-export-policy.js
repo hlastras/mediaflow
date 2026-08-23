@@ -1,0 +1,229 @@
+import {
+  normalizeAudioCodec,
+  normalizeVideoCodec,
+} from './media-capabilities.js';
+
+const MIB = 1024 ** 2;
+const GIB = 1024 ** 3;
+
+const AUDIO_BITRATES = Object.freeze({
+  mp3: 192_000,
+  m4a: 160_000,
+  opus: 128_000,
+});
+
+const DEVICE_PROFILES = Object.freeze({
+  constrained: Object.freeze({
+    label: 'Dispositivo limitado',
+    memoryBudgetBytes: 768 * MIB,
+    limits: Object.freeze({
+      copy: Object.freeze({ maxInputBytes: 512 * MIB, maxDurationSeconds: 4 * 3600 }),
+      audio: Object.freeze({ maxInputBytes: 384 * MIB, maxDurationSeconds: 2 * 3600 }),
+      video: Object.freeze({ maxInputBytes: 256 * MIB, maxDurationSeconds: 20 * 60 }),
+    }),
+    speed: Object.freeze({ copy: 100, audio: 24, video: 0.28 }),
+  }),
+  standard: Object.freeze({
+    label: 'Dispositivo estándar',
+    memoryBudgetBytes: 2560 * MIB,
+    limits: Object.freeze({
+      copy: Object.freeze({ maxInputBytes: 1280 * MIB, maxDurationSeconds: 8 * 3600 }),
+      audio: Object.freeze({ maxInputBytes: 768 * MIB, maxDurationSeconds: 4 * 3600 }),
+      video: Object.freeze({ maxInputBytes: 600 * MIB, maxDurationSeconds: 60 * 60 }),
+    }),
+    speed: Object.freeze({ copy: 180, audio: 45, video: 0.65 }),
+  }),
+  capable: Object.freeze({
+    label: 'Dispositivo de alta capacidad',
+    memoryBudgetBytes: 6 * GIB,
+    limits: Object.freeze({
+      copy: Object.freeze({ maxInputBytes: 1792 * MIB, maxDurationSeconds: 12 * 3600 }),
+      audio: Object.freeze({ maxInputBytes: 1280 * MIB, maxDurationSeconds: 8 * 3600 }),
+      video: Object.freeze({ maxInputBytes: 1280 * MIB, maxDurationSeconds: 2 * 3600 }),
+    }),
+    speed: Object.freeze({ copy: 260, audio: 75, video: 1.1 }),
+  }),
+});
+
+function finite(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : fallback;
+}
+
+function normalizeFormat(value) {
+  const format = String(value || '').trim().toLowerCase();
+  if (format === 'aac') return 'm4a';
+  if (format === 'mp4-compatible') return 'mp4';
+  return format || 'mp4';
+}
+
+function audioCodecForFormat(format) {
+  return { mp3: 'mp3', m4a: 'aac', opus: 'opus' }[normalizeFormat(format)] || 'aac';
+}
+
+function videoBitrate(width, height) {
+  const pixels = finite(width) * finite(height);
+  if (pixels >= 3840 * 2160) return 14_000_000;
+  if (pixels >= 2560 * 1440) return 8_000_000;
+  if (pixels >= 1920 * 1080) return 5_000_000;
+  if (pixels >= 1280 * 720) return 2_500_000;
+  if (pixels >= 854 * 480) return 1_200_000;
+  return 750_000;
+}
+
+function estimateOutputBytes({ category, inputBytes, estimatedOutputBytes, totalDuration, selectedDuration, format, width, height }) {
+  const ratio = totalDuration > 0 ? Math.min(1, selectedDuration / totalDuration) : 1;
+  if (category === 'copy') {
+    return Math.max(1, Math.round((estimatedOutputBytes || inputBytes) * ratio));
+  }
+  if (category === 'audio') {
+    return Math.max(1, Math.round((AUDIO_BITRATES[normalizeFormat(format)] || AUDIO_BITRATES.opus) * selectedDuration / 8));
+  }
+  return Math.max(1, Math.round((videoBitrate(width, height) + AUDIO_BITRATES.m4a) * selectedDuration / 8));
+}
+
+function estimateMemoryBytes(category, inputBytes, outputBytes) {
+  const coreReserve = category === 'video' ? 512 * MIB : 256 * MIB;
+  const inputWorkingSet = Math.min(inputBytes, category === 'copy' ? 384 * MIB : 768 * MIB);
+  return Math.round(coreReserve + inputWorkingSet + outputBytes * 2.2);
+}
+
+export function detectClientDeviceCapabilities(scope = globalThis) {
+  const navigatorObject = scope?.navigator || {};
+  return {
+    hardwareConcurrency: Math.max(1, Math.round(finite(navigatorObject.hardwareConcurrency, 1))),
+    deviceMemoryGB: finite(navigatorObject.deviceMemory, 0) || null,
+    multiThread: scope?.crossOriginIsolated === true && typeof scope?.SharedArrayBuffer !== 'undefined' && finite(navigatorObject.hardwareConcurrency, 1) > 1,
+  };
+}
+
+export function classifyClientDevice(capabilities = {}) {
+  const threads = Math.max(1, Math.round(finite(capabilities.hardwareConcurrency, 1)));
+  const memory = finite(capabilities.deviceMemoryGB, 0);
+  let key = 'standard';
+  if (threads <= 2 || (memory > 0 && memory < 4)) key = 'constrained';
+  else if (threads >= 8 && (memory === 0 || memory >= 8)) key = 'capable';
+  return { key, ...DEVICE_PROFILES[key], hardwareConcurrency: threads, deviceMemoryGB: memory || null };
+}
+
+export function formatEstimateBytes(bytes) {
+  const value = finite(bytes);
+  if (!value) return '—';
+  if (value >= GIB) return `${(value / GIB).toFixed(1)} GiB`;
+  if (value >= MIB) return `${(value / MIB).toFixed(value >= 100 * MIB ? 0 : 1)} MiB`;
+  return `${Math.max(1, Math.round(value / 1024))} KiB`;
+}
+
+export function formatEstimateDuration(seconds) {
+  const value = Math.max(1, Math.round(finite(seconds, 1)));
+  if (value < 60) return `≈ ${value} s`;
+  if (value < 3600) return `≈ ${Math.ceil(value / 60)} min`;
+  const hours = value / 3600;
+  return `≈ ${hours < 10 ? hours.toFixed(1) : Math.ceil(hours)} h`;
+}
+
+export function createClientExportPlan(options = {}) {
+  const mediaType = options.mediaType === 'audio' ? 'audio' : 'video';
+  const requestedPrecision = options.precision === 'precise' ? 'precise' : 'fast';
+  const inputVideoCodec = normalizeVideoCodec(options.inputVideoCodec);
+  const inputAudioCodec = normalizeAudioCodec(options.inputAudioCodec);
+  const inputContainer = normalizeFormat(options.inputContainer || '');
+  const requestedTarget = String(options.targetFormat || (mediaType === 'audio' ? 'mp3' : 'mp4')).toLowerCase();
+  const targetFormat = normalizeFormat(requestedTarget === 'original' ? inputContainer : requestedTarget);
+  const inputBytes = finite(options.inputBytes);
+  const totalDuration = finite(options.duration);
+  const selectedDuration = finite(options.selectedDuration, totalDuration) || totalDuration;
+  const capabilities = options.capabilities || detectClientDeviceCapabilities();
+  const profile = classifyClientDevice(capabilities);
+  const targetAudioCodec = audioCodecForFormat(targetFormat);
+  const sourceIsCompatibleMP4 = inputVideoCodec === 'h264' && ['aac', 'none'].includes(inputAudioCodec);
+  const originalOutput = requestedTarget === 'original';
+
+  let operation = 'fast-cut';
+  let category = 'copy';
+  let precision = requestedPrecision;
+  let fastAvailable = true;
+  let forcedPrecise = false;
+  let warning = '';
+
+  if (mediaType === 'audio') {
+    precision = 'fast';
+    const canCopy = originalOutput || inputAudioCodec === targetAudioCodec;
+    if (!canCopy) {
+      operation = 'audio-convert';
+      category = 'audio';
+      warning = `El audio se convertirá a ${targetFormat.toUpperCase()}; no se recodificará vídeo.`;
+    }
+  } else if (originalOutput && requestedPrecision === 'fast') {
+    operation = 'fast-cut';
+  } else {
+    fastAvailable = sourceIsCompatibleMP4;
+    if (requestedPrecision === 'fast' && sourceIsCompatibleMP4) {
+      operation = 'fast-cut';
+    } else {
+      precision = 'precise';
+      forcedPrecise = requestedPrecision === 'fast' && !sourceIsCompatibleMP4;
+      operation = sourceIsCompatibleMP4 ? 'exact-cut' : 'video-transcode';
+      category = 'video';
+      warning = forcedPrecise
+        ? 'La fuente no es MP4 H.264/AAC compatible: se recodificará para evitar un archivo que falle en otros dispositivos.'
+        : 'El modo preciso recodifica a MP4 H.264/AAC y puede tardar bastante más.';
+    }
+  }
+
+  const outputBytes = estimateOutputBytes({
+    category,
+    inputBytes,
+    estimatedOutputBytes: finite(options.estimatedOutputBytes),
+    totalDuration,
+    selectedDuration,
+    format: targetFormat,
+    width: options.width,
+    height: options.height,
+  });
+  const memoryBytes = estimateMemoryBytes(category, inputBytes, outputBytes);
+  const limit = profile.limits[category];
+  const reasons = [];
+  if (inputVideoCodec === 'av1') reasons.push('Este núcleo no puede decodificar vídeo AV1.');
+  if (inputBytes > 0 && inputBytes > limit.maxInputBytes) {
+    reasons.push(`El origen supera el límite recomendado de ${formatEstimateBytes(limit.maxInputBytes)} para esta operación.`);
+  }
+  if (selectedDuration > limit.maxDurationSeconds) {
+    reasons.push(`El fragmento supera el límite recomendado de ${formatEstimateDuration(limit.maxDurationSeconds).replace('≈ ', '')}.`);
+  }
+  if (memoryBytes > profile.memoryBudgetBytes) {
+    reasons.push(`La memoria estimada supera el presupuesto seguro de ${formatEstimateBytes(profile.memoryBudgetBytes)}.`);
+  }
+
+  const speed = profile.speed[category];
+  const estimatedSeconds = category === 'video'
+    ? selectedDuration / speed
+    : Math.max(1, selectedDuration / speed);
+  const engineMode = category === 'video' && capabilities.multiThread ? 'multi' : 'single';
+  const videoThreads = engineMode === 'multi'
+    ? Math.max(1, Math.min(3, profile.hardwareConcurrency - 1 || 1))
+    : 1;
+
+  return {
+    mediaType,
+    operation,
+    category,
+    precision,
+    requestedPrecision,
+    fastAvailable,
+    forcedPrecise,
+    requestedFormat: mediaType === 'video' && category === 'video' ? 'mp4' : targetFormat,
+    videoCodec: 'h264',
+    audioCodec: mediaType === 'audio' ? targetAudioCodec : 'aac',
+    engineMode,
+    videoThreads,
+    profileKey: profile.key,
+    profileLabel: profile.label,
+    estimatedSeconds,
+    estimatedOutputBytes: outputBytes,
+    estimatedMemoryBytes: memoryBytes,
+    blocked: reasons.length > 0,
+    reasons,
+    warning,
+  };
+}

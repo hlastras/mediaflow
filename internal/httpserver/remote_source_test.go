@@ -96,6 +96,10 @@ func TestBuildRemoteExportOptionsKeepsSeparateSourceTracks(t *testing.T) {
 	if video.Tracks[1].Role != "audio" || video.Tracks[1].FormatID != "140" || video.Tracks[1].AudioCodec != "aac" {
 		t.Fatalf("unexpected audio track: %#v", video.Tracks[1])
 	}
+	descriptor := video.descriptor()
+	if descriptor.VideoCodec != "h264" || descriptor.AudioCodec != "aac" {
+		t.Fatalf("unexpected export descriptor codecs: %#v", descriptor)
+	}
 }
 
 func TestRemoteSourceAndArtifactManifestsPersist(t *testing.T) {

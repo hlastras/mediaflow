@@ -26,6 +26,9 @@ func TestBuildOutputCatalogNormalizesVideoAndAudioOptions(t *testing.T) {
 	}
 
 	video := findOutput(t, options, "video", "es-US", "mp4", "1920x1080")
+	if video.VideoCodec != "h264" || video.AudioCodec != "aac" {
+		t.Fatalf("video codecs = %s/%s, want h264/aac", video.VideoCodec, video.AudioCodec)
+	}
 	if !video.Recommended {
 		t.Fatal("highest compatible resolution must be recommended")
 	}
@@ -59,6 +62,9 @@ func TestBuildOutputCatalogNormalizesVideoAndAudioOptions(t *testing.T) {
 	mp3 := findOutput(t, options, "audio", "es-US", "mp3", "")
 	if !mp3.Recommended || !mp3.Approximate || mp3.EstimatedBytes == 0 {
 		t.Fatalf("MP3 recommendation/estimate is incomplete: %#v", mp3)
+	}
+	if mp3.VideoCodec != codecNone || mp3.AudioCodec != "opus" {
+		t.Fatalf("MP3 source codecs = %s/%s, want none/opus", mp3.VideoCodec, mp3.AudioCodec)
 	}
 }
 

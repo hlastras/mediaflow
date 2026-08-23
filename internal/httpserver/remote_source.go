@@ -62,6 +62,8 @@ type remoteExportOptionDescriptor struct {
 	OptionID       string `json:"optionId"`
 	Kind           string `json:"kind"`
 	Format         string `json:"format"`
+	VideoCodec     string `json:"videoCodec,omitempty"`
+	AudioCodec     string `json:"audioCodec,omitempty"`
 	Resolution     string `json:"resolution,omitempty"`
 	Quality        string `json:"quality,omitempty"`
 	EstimatedBytes int64  `json:"estimatedBytes,omitempty"`
@@ -71,11 +73,33 @@ type remoteExportOptionDescriptor struct {
 	TrackKey       string `json:"trackKey,omitempty"`
 }
 
+func (p remoteExportOptionPlan) VideoCodec() string {
+	videoCodec := codecNone
+	for _, track := range p.Tracks {
+		if track.VideoCodec != "" && track.VideoCodec != codecNone {
+			videoCodec = track.VideoCodec
+		}
+	}
+	return videoCodec
+}
+
+func (p remoteExportOptionPlan) AudioCodec() string {
+	audioCodec := codecNone
+	for _, track := range p.Tracks {
+		if track.AudioCodec != "" && track.AudioCodec != codecNone {
+			audioCodec = track.AudioCodec
+		}
+	}
+	return audioCodec
+}
+
 func (p remoteExportOptionPlan) descriptor() remoteExportOptionDescriptor {
 	return remoteExportOptionDescriptor{
 		OptionID:       p.OptionID,
 		Kind:           p.Kind,
 		Format:         p.Format,
+		VideoCodec:     p.VideoCodec(),
+		AudioCodec:     p.AudioCodec(),
 		Resolution:     p.Resolution,
 		Quality:        p.Quality,
 		EstimatedBytes: p.EstimatedBytes,

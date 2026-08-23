@@ -4,7 +4,7 @@
 
 **Fecha:** 22/08/2026
 
-**Estado:** Fases 0, 1, 2, 3 y 4 implementadas; Fase 5 es el siguiente trabajo
+**Estado:** Fases 0, 1, 2, 3, 4 y 5 implementadas; Fase 6 queda aplazada hasta disponer del servicio de subtítulos
 
 **Alcance:** recorte, conversión de formato/códec y futura incrustación de subtítulos. La generación y traducción de subtítulos siguen fuera de esta fase.
 
@@ -70,6 +70,16 @@ El backend descarga sin recodificar una pista combinada o pistas separadas y el
 navegador las transfiere con progreso, aplica el corte y el mux con FFmpeg WASM
 y guarda el `Blob` final localmente. La cancelación abarca `yt-dlp`, `fetch` y
 el worker; el resultado nunca se envía de vuelta al servidor.
+
+La Fase 5 conecta las conversiones y la política de capacidad con el editor
+real. Audio permite MP3, M4A/AAC y Opus. Vídeo ofrece un recorte **Rápido** que
+conserva streams cuando ya son compatibles y un recorte **Preciso** que genera
+MP4 H.264/AAC; las fuentes VP8/VP9/H.265 que no pueden entregarse como MP4
+compatible fuerzan esta segunda ruta. Antes de confirmar se muestran
+estimaciones orientativas de tiempo, salida y memoria. Los límites dependen de
+RAM declarada, hilos lógicos y disponibilidad del núcleo multihilo; una
+operación que exceda el presupuesto seguro se bloquea antes de descargar o
+cargar FFmpeg. La recodificación usa como máximo tres hilos de vídeo.
 
 ## 1. Decisión propuesta
 
@@ -461,6 +471,13 @@ modelo introducido en la Fase 3.
 - Estimación de tiempo, tamaño y memoria antes de procesar.
 - Reglas de capacidad por navegador/dispositivo.
 
+**Resultado:** implementado. La política vive en
+`web/static/js/client-export-policy.js`, se aplica tanto a archivos locales
+como a materializaciones remotas y se vuelve a validar con el tamaño real de
+las pistas antes de ejecutar FFmpeg. Las estimaciones son conservadoras y no
+constituyen una promesa de tiempo: deben recalibrarse con la matriz de
+navegadores y dispositivos reales.
+
 ### Fase 6 — Subtítulos
 
 Cuando exista el servicio de transcripción/traducción:
@@ -540,8 +557,9 @@ Cuando exista el servicio de transcripción/traducción:
 1. Probar el flujo local completo en un segundo navegador/equipo.
 2. Probar el proxy remoto y `Range` en un segundo navegador/equipo.
 3. Ampliar la matriz real de la Fase 4 a Firefox, Safari y archivos grandes.
-4. Implementar la Fase 5: conversiones, modo rápido/preciso y límites por dispositivo.
-5. Conservar el modo servidor sin mezclarlo silenciosamente con el cliente.
+4. Recalibrar las estimaciones y límites de la Fase 5 con la matriz real.
+5. Mantener la Fase 6 aplazada hasta disponer del servicio de subtítulos.
+6. Conservar el modo servidor sin mezclarlo silenciosamente con el cliente.
 
 ## 14. Referencias técnicas
 

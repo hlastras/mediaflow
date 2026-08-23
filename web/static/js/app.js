@@ -15,6 +15,7 @@
     pendingClientDownload: null,
     clientExportController: null,
     clientMediaProcessor: null,
+    clientExportPlan: null,
     remotePreviewObjectURL: null,
     trim: null,
     processingMode: document.documentElement.dataset.processingMode === 'client' ? 'client' : 'server',
@@ -23,6 +24,13 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+  let clientExportPolicyPromise = null;
+  let clientExportPlanRequest = 0;
+
+  function loadClientExportPolicy() {
+    if (!clientExportPolicyPromise) clientExportPolicyPromise = import('/static/js/client-export-policy.js?v=phase5-2');
+    return clientExportPolicyPromise;
+  }
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
@@ -215,11 +223,31 @@
     $('#resolutionSelect')?.addEventListener('change', () => {
       if (state.exportContext === 'remote') syncRemoteExportSummary();
       else if (state.remoteSource && !state.localMedia) syncRemoteTrimExportSummary();
+      refreshClientExportPlan();
     });
     $('#formatSelect')?.addEventListener('change', () => {
       if (state.exportContext === 'remote') syncRemoteExportSummary();
       else if (state.remoteSource && !state.localMedia) syncRemoteTrimExportSummary();
-      else syncLocalExportSummary();
+      else {
+        if (state.localMedia?.mediaType === 'video' && $('#formatSelect')?.value === 'original') {
+          const fast = $('input[name="exportPrecision"][value="fast"]');
+          if (fast) fast.checked = true;
+          syncPrecisionUI();
+        }
+        syncLocalExportSummary();
+      }
+      refreshClientExportPlan();
+    });
+    $$('input[name="exportPrecision"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        syncPrecisionUI();
+        if (radio.checked && radio.value === 'precise' && state.localMedia?.mediaType === 'video') {
+          const compatible = Array.from($('#formatSelect')?.options || []).find((option) => option.value === 'mp4-compatible');
+          if (compatible) $('#formatSelect').value = compatible.value;
+          syncLocalExportSummary();
+        }
+        refreshClientExportPlan();
+      });
     });
     $('#confirmExportBtn')?.addEventListener('click', confirmExport);
     $('#retryExportBtn')?.addEventListener('click', () => {
@@ -267,6 +295,7 @@
     $('#exportModal')?.classList.remove('is-processing');
     $('#cancelExportBtn')?.classList.add('is-hidden');
     $('#confirmExportBtn')?.removeAttribute('disabled');
+    state.clientExportPlan = null;
   }
 
   function updateExportKindUI() {
@@ -297,6 +326,7 @@
       });
     }
     syncRemoteExportSummary();
+    refreshClientExportPlan();
   }
 
   function parseFormats() {
@@ -345,6 +375,8 @@
       approximate: element.dataset.approximate === 'true',
       recommended: element.dataset.recommended === 'true',
       trackKey: element.dataset.trackKey || '',
+      videoCodec: element.dataset.videoCodec || 'none',
+      audioCodec: element.dataset.audioCodec || 'none',
     };
   }
 
@@ -752,14 +784,165 @@
     return approximate ? `≈ ${label}` : label;
   }
 
+  function selectedExportPrecision() {
+    return $('input[name="exportPrecision"]:checked')?.value === 'precise' ? 'precise' : 'fast';
+  }
+
+  function syncPrecisionUI() {
+    const selected = selectedExportPrecision();
+    $$('[data-precision-option]').forEach((option) => {
+      option.classList.toggle('is-selected', option.dataset.precisionOption === selected);
+    });
+  }
+
+  function parseDimensions(value, fallbackWidth = 0, fallbackHeight = 0) {
+    const match = String(value || '').match(/(\d+)\s*[x×]\s*(\d+)/i);
+    return {
+      width: match ? Number(match[1]) : Number(fallbackWidth) || 0,
+      height: match ? Number(match[2]) : Number(fallbackHeight) || 0,
+    };
+  }
+
+  function currentClientExportSelection() {
+    const range = state.trim?.currentRange?.();
+    if (state.exportContext === 'remote') {
+      const mediaType = $('input[name="exportKind"]:checked')?.value === 'audio' ? 'audio' : 'video';
+      const output = selectedOutputOption(mediaType);
+      if (!output || !state.remoteSource) return null;
+      const dimensions = parseDimensions(output.resolution, state.remoteSource.width, state.remoteSource.height);
+      return {
+        mediaType,
+        output,
+        inputVideoCodec: output.videoCodec,
+        inputAudioCodec: output.audioCodec,
+        inputContainer: output.format,
+        targetFormat: output.format,
+        inputBytes: output.estimatedBytes,
+        estimatedOutputBytes: output.estimatedBytes,
+        duration: state.remoteSource.durationSeconds,
+        selectedDuration: state.remoteSource.durationSeconds,
+        ...dimensions,
+      };
+    }
+    if (state.localMedia) {
+      const output = localOutputOptions().find((candidate) => candidate.id === $('#formatSelect')?.value) || localOutputOptions()[0];
+      if (!output) return null;
+      return {
+        mediaType: state.localMedia.mediaType,
+        output,
+        inputVideoCodec: state.localMedia.videoCodec,
+        inputAudioCodec: state.localMedia.audioCodec,
+        inputContainer: state.localMedia.container,
+        targetFormat: output.id,
+        inputBytes: state.localMedia.sizeBytes,
+        estimatedOutputBytes: output.estimatedBytes,
+        duration: state.localMedia.durationSeconds,
+        selectedDuration: range?.selectedDuration || state.localMedia.durationSeconds,
+        width: state.localMedia.width,
+        height: state.localMedia.height,
+      };
+    }
+    if (state.remoteSource) {
+      const output = selectedRemoteTrimOutput();
+      if (!output) return null;
+      const dimensions = parseDimensions(output.resolution, state.remoteSource.width, state.remoteSource.height);
+      return {
+        mediaType: state.remoteSource.editMediaType === 'audio' ? 'audio' : 'video',
+        output,
+        inputVideoCodec: output.videoCodec,
+        inputAudioCodec: output.audioCodec,
+        inputContainer: output.format,
+        targetFormat: output.format,
+        inputBytes: output.estimatedBytes,
+        estimatedOutputBytes: output.estimatedBytes,
+        duration: state.remoteSource.durationSeconds,
+        selectedDuration: range?.selectedDuration || state.remoteSource.durationSeconds,
+        ...dimensions,
+      };
+    }
+    return null;
+  }
+
+  async function buildClientExportPlan(overrides = {}) {
+    const selection = currentClientExportSelection();
+    if (!selection) return null;
+    const policy = await loadClientExportPolicy();
+    return policy.createClientExportPlan({
+      ...selection,
+      precision: selectedExportPrecision(),
+      capabilities: policy.detectClientDeviceCapabilities(),
+      ...overrides,
+    });
+  }
+
+  async function refreshClientExportPlan() {
+    const settings = $('#clientExportSettings');
+    const active = state.processingMode === 'client' && Boolean(currentClientExportSelection());
+    settings?.classList.toggle('is-hidden', !active);
+    if (!active) {
+      state.clientExportPlan = null;
+      return;
+    }
+    const request = ++clientExportPlanRequest;
+    try {
+      const policy = await loadClientExportPolicy();
+      let plan = await buildClientExportPlan();
+      if (request !== clientExportPlanRequest || !plan) return;
+      const selection = currentClientExportSelection();
+      const isVideo = selection?.mediaType === 'video';
+      const precision = $('#precisionSelector');
+      precision?.classList.toggle('is-hidden', !isVideo);
+      $('#clientExportModeTitle').textContent = isVideo ? 'Tipo de corte' : 'Estimación del proceso';
+
+      const fastInput = $('input[name="exportPrecision"][value="fast"]');
+      const fastOption = $('[data-precision-option="fast"]');
+      const originalOutput = selection?.output?.id === 'original';
+      const fastDisabled = isVideo && !plan.fastAvailable && !originalOutput;
+      if (fastInput) fastInput.disabled = fastDisabled;
+      fastOption?.classList.toggle('is-disabled', fastDisabled);
+      if (fastDisabled && plan.precision !== 'fast') {
+        const precise = $('input[name="exportPrecision"][value="precise"]');
+        if (precise) precise.checked = true;
+        syncPrecisionUI();
+        plan = await buildClientExportPlan({ precision: 'precise' });
+      }
+
+      state.clientExportPlan = plan;
+      $('#clientCapacityBadge').textContent = plan.profileLabel;
+      $('#clientEstimateTime').textContent = policy.formatEstimateDuration(plan.estimatedSeconds);
+      $('#clientEstimateSize').textContent = `≈ ${policy.formatEstimateBytes(plan.estimatedOutputBytes)}`;
+      $('#clientEstimateMemory').textContent = `≈ ${policy.formatEstimateBytes(plan.estimatedMemoryBytes)}`;
+      const message = $('#clientExportMessage');
+      const text = plan.blocked ? plan.reasons.join(' ') : plan.warning;
+      if (message) {
+        message.textContent = text;
+        message.classList.toggle('is-error', plan.blocked);
+      }
+      $('#confirmExportBtn')?.toggleAttribute('disabled', plan.blocked);
+    } catch (error) {
+      state.clientExportPlan = null;
+      $('#clientExportMessage').textContent = error?.message || 'No se pudo estimar esta exportación.';
+      $('#clientExportMessage')?.classList.add('is-error');
+      $('#confirmExportBtn')?.setAttribute('disabled', '');
+    }
+  }
+
   function localOutputOptions() {
     const media = state.localMedia;
     if (!media) return [];
-    return media.availableOutputs.map((output) => {
-      const format = output === 'original' ? media.container : output;
+    const available = media.mediaType === 'video' && state.processingMode === 'client' && media.clientLocal
+      ? ['original', 'mp4-compatible']
+      : media.availableOutputs;
+    return available.map((output) => {
+      const format = output === 'original' ? media.container : (output === 'mp4-compatible' ? 'mp4' : output);
       let estimatedBytes = output === 'original' ? media.sizeBytes : 0;
       let approximate = false;
-      if (output !== 'original' && media.durationSeconds > 0) {
+      if (output === 'mp4-compatible' && media.durationSeconds > 0) {
+        const pixels = (Number(media.width) || 0) * (Number(media.height) || 0);
+        const bitrate = pixels >= 1920 * 1080 ? 5160 : (pixels >= 1280 * 720 ? 2660 : 1360);
+        estimatedBytes = (bitrate * 1000 * media.durationSeconds) / 8;
+        approximate = true;
+      } else if (output !== 'original' && media.durationSeconds > 0) {
         const bitrate = { mp3: 192, m4a: 160, opus: 128 }[output] || 128;
         estimatedBytes = (bitrate * 1000 * media.durationSeconds) / 8;
         approximate = true;
@@ -770,6 +953,7 @@
         estimatedBytes,
         estimatedSize: humanFileSize(estimatedBytes, approximate),
         original: output === 'original',
+        compatible: output === 'mp4-compatible',
       };
     });
   }
@@ -779,10 +963,12 @@
     const options = localOutputOptions();
     const output = options.find((candidate) => candidate.id === select?.value) || options[0];
     if (!output) return;
-    $('#localExportTitle').textContent = output.original ? 'Conservar formato' : `Convertir a ${output.format.toUpperCase()}`;
+    $('#localExportTitle').textContent = output.original
+      ? 'Conservar formato'
+      : (output.compatible ? 'MP4 compatible' : `Convertir a ${output.format.toUpperCase()}`);
     $('#localFormatText').textContent = output.original
       ? `${output.format.toUpperCase()} · formato original`
-      : `${output.format.toUpperCase()} · conversión de audio`;
+      : (output.compatible ? 'H.264 + AAC · máxima compatibilidad' : `${output.format.toUpperCase()} · conversión de audio`);
     $('#localSizeText').textContent = output.estimatedSize;
   }
 
@@ -801,7 +987,9 @@
         : '<path d="m22 8-6 4 6 4V8Z"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect>';
     }
     localOutputOptions().forEach((output) => {
-      const prefix = output.original ? `Original (${output.format.toUpperCase()})` : output.format.toUpperCase();
+      const prefix = output.original
+        ? `Original (${output.format.toUpperCase()})`
+        : (output.compatible ? 'MP4 compatible (H.264/AAC)' : output.format.toUpperCase());
       formatSelect?.add(new Option(`${prefix} · ${output.estimatedSize}`, output.id));
     });
     syncLocalExportSummary();
@@ -881,7 +1069,7 @@
     const remoteTrim = context === 'trim' && state.processingMode === 'client' && Boolean(state.remoteSource);
     $('#remoteExportCards')?.classList.toggle('is-hidden', !remote);
     $('#localExportCard')?.classList.toggle('is-hidden', remote);
-    const optionCount = remoteTrim ? remoteTrimOutputOptions().length : (local ? state.localMedia.availableOutputs.length : 0);
+    const optionCount = remoteTrim ? remoteTrimOutputOptions().length : (local ? localOutputOptions().length : 0);
     $('#advancedToggle')?.classList.toggle('is-hidden', !remote && optionCount <= 1);
     $('#advancedOptions')?.classList.add('is-hidden');
     $('#advancedToggle')?.setAttribute('aria-expanded', 'false');
@@ -906,6 +1094,7 @@
       $('#localSizeText').textContent = 'No disponible';
     }
     showModal($('#exportModal'));
+    refreshClientExportPlan();
   }
 
   async function submitDownloadJob(fields) {
@@ -1028,22 +1217,42 @@
     state.clientExportController = controller;
 
     const output = request.output || 'original';
-    const operation = output === 'original' ? 'fast-cut' : 'audio-convert';
-    const audioCodec = { m4a: 'aac', mp3: 'mp3', opus: 'opus' }[output] || 'aac';
 
     try {
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js'));
+      const policy = await loadClientExportPolicy();
+      const outputOption = localOutputOptions().find((candidate) => candidate.id === output) || localOutputOptions()[0];
+      const plan = policy.createClientExportPlan({
+        mediaType: session.metadata.mediaType,
+        inputVideoCodec: session.metadata.videoCodec,
+        inputAudioCodec: session.metadata.audioCodec,
+        inputContainer: session.metadata.container,
+        targetFormat: outputOption?.id || output,
+        inputBytes: session.file.size,
+        estimatedOutputBytes: outputOption?.estimatedBytes,
+        duration: request.duration,
+        selectedDuration: request.end - request.start,
+        width: session.metadata.width,
+        height: session.metadata.height,
+        precision: request.precision,
+        capabilities: policy.detectClientDeviceCapabilities(),
+      });
+      if (plan.blocked) {
+        throw Object.assign(new Error(plan.reasons.join(' ')), { code: 'capacity_exceeded' });
+      }
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=phase5-2'));
       state.clientMediaProcessor = processor;
       if (cancelled) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
       const result = await processor.process({
         input: session.file,
-        operation,
-        mode: 'single',
-        requestedFormat: output === 'original' ? session.metadata.container : output,
+        operation: plan.operation,
+        mode: plan.engineMode,
+        requestedFormat: plan.requestedFormat,
         duration: request.duration,
         start: request.start,
         end: request.end,
-        audioCodec,
+        videoCodec: plan.videoCodec,
+        audioCodec: plan.audioCodec,
+        videoThreads: plan.videoThreads,
         inputVideoCodec: session.metadata.videoCodec,
         inputAudioCodec: session.metadata.audioCodec,
         inputContainer: session.metadata.container,
@@ -1183,6 +1392,25 @@
     state.clientExportController = controller;
 
     try {
+      const policy = await loadClientExportPolicy();
+      const dimensions = parseDimensions(output.resolution, source.width, source.height);
+      const preflightPlan = policy.createClientExportPlan({
+        mediaType: output.kind,
+        inputVideoCodec: output.videoCodec,
+        inputAudioCodec: output.audioCodec,
+        inputContainer: output.format,
+        targetFormat: output.format,
+        inputBytes: output.estimatedBytes,
+        estimatedOutputBytes: output.estimatedBytes,
+        duration: request.duration,
+        selectedDuration: request.end - request.start,
+        ...dimensions,
+        precision: request.precision,
+        capabilities: policy.detectClientDeviceCapabilities(),
+      });
+      if (preflightPlan.blocked) {
+        throw Object.assign(new Error(preflightPlan.reasons.join(' ')), { code: 'capacity_exceeded' });
+      }
       const materializationResponse = await fetch(`/api/sources/${encodeURIComponent(source.sourceId)}/materializations`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -1229,22 +1457,41 @@
       const primaryFile = files.get(primaryArtifact?.id);
       if (!primaryArtifact || !primaryFile) throw new Error('No se pudo identificar la pista principal.');
       const separateAudioFile = videoArtifact && audioArtifact ? files.get(audioArtifact.id) : null;
-      const targetAudioCodec = { mp3: 'mp3', m4a: 'aac', opus: 'opus' }[output.format] || '';
-      const sourceAudioCodec = primaryArtifact.audioCodec || audioArtifact?.audioCodec || '';
-      const operation = output.kind === 'audio' && targetAudioCodec !== sourceAudioCodec ? 'audio-convert' : 'fast-cut';
+      const sourceAudioCodec = primaryArtifact.audioCodec && primaryArtifact.audioCodec !== 'none'
+        ? primaryArtifact.audioCodec
+        : (audioArtifact?.audioCodec || 'none');
+      const actualPlan = policy.createClientExportPlan({
+        mediaType: output.kind,
+        inputVideoCodec: primaryArtifact.videoCodec || 'none',
+        inputAudioCodec: sourceAudioCodec || 'none',
+        inputContainer: primaryArtifact.container,
+        targetFormat: output.format,
+        inputBytes: Array.from(files.values()).reduce((sum, file) => sum + file.size, 0),
+        estimatedOutputBytes: output.estimatedBytes,
+        duration: request.duration,
+        selectedDuration: request.end - request.start,
+        ...dimensions,
+        precision: request.precision,
+        capabilities: policy.detectClientDeviceCapabilities(),
+      });
+      if (actualPlan.blocked) {
+        throw Object.assign(new Error(actualPlan.reasons.join(' ')), { code: 'capacity_exceeded' });
+      }
 
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js'));
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=phase5-2'));
       state.clientMediaProcessor = processor;
       const result = await processor.process({
         input: primaryFile,
         audioInput: separateAudioFile,
-        operation,
-        mode: 'single',
-        requestedFormat: output.format,
+        operation: actualPlan.operation,
+        mode: actualPlan.engineMode,
+        requestedFormat: actualPlan.requestedFormat,
         duration: request.duration,
         start: request.start,
         end: request.end,
-        audioCodec: targetAudioCodec || 'aac',
+        videoCodec: actualPlan.videoCodec,
+        audioCodec: actualPlan.audioCodec,
+        videoThreads: actualPlan.videoThreads,
         inputVideoCodec: primaryArtifact.videoCodec || 'none',
         inputAudioCodec: sourceAudioCodec || 'none',
         inputContainer: primaryArtifact.container,
@@ -1285,7 +1532,11 @@
       const output = state.localMedia
         ? ($('#formatSelect')?.value || 'original')
         : (state.remoteSource ? selectedRemoteTrimOutput() : '');
-      if (!state.trim?.submitTrim(output)) return;
+      if (state.processingMode === 'client' && state.clientExportPlan?.blocked) {
+        showToast(state.clientExportPlan.reasons?.[0] || 'Esta exportación supera la capacidad segura del dispositivo.', 'error');
+        return;
+      }
+      if (!state.trim?.submitTrim(output, { precision: selectedExportPrecision() })) return;
       if (state.processingMode === 'client') return;
       closeModal();
       showToast('Preparando el recorte. La descarga comenzará al terminar.');
@@ -1301,6 +1552,7 @@
           start: 0,
           end: state.remoteSource.durationSeconds,
           duration: state.remoteSource.durationSeconds,
+          precision: selectedExportPrecision(),
         });
         return;
       }
@@ -1731,6 +1983,8 @@
       audioPreviewCodec: workspace.dataset.remoteAudioPreviewCodec || '',
       title: workspace.dataset.remoteTitle || 'Medio remoto',
       durationSeconds: Number(workspace.dataset.remoteDurationSeconds) || 0,
+      width: Number(workspace.dataset.remoteWidth) || 0,
+      height: Number(workspace.dataset.remoteHeight) || 0,
       expiresAt: workspace.dataset.remoteExpiresAt || '',
       outputs: parseOutputOptions('#remoteExportOptions [data-remote-output-option]'),
     } : null;
@@ -2168,7 +2422,7 @@
           ]);
           if (title) title.textContent = 'Uniendo vídeo y audio en este navegador…';
           if (message) message.textContent = 'La unión conserva los códecs originales y no recodifica el contenido.';
-          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js'));
+          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js?v=phase5-2'));
           state.clientMediaProcessor = previewProcessor;
           const result = await previewProcessor.process({
             input: videoFile,
@@ -2199,6 +2453,7 @@
         player.load();
         $('#transportControls')?.classList.remove('is-disabled');
         $('#cutControls')?.classList.remove('is-disabled');
+        $('#finishFromTrimBtn')?.removeAttribute('disabled');
         status?.classList.add('is-hidden');
       } catch (error) {
         status?.classList.add('is-error');
@@ -2281,13 +2536,19 @@
       });
     });
 
-    function submitTrim(output = '') {
+    function submitTrim(output = '', exportOptions = {}) {
       if (state.processingMode === 'client') {
         if (!(duration > 0 && selectionEnd > selectionStart)) {
           showToast('No hay un rango de corte válido.', 'error');
           return false;
         }
-        const request = { output: output || 'original', start: selectionStart, end: selectionEnd, duration };
+        const request = {
+          output: output || 'original',
+          start: selectionStart,
+          end: selectionEnd,
+          duration,
+          precision: exportOptions.precision === 'precise' ? 'precise' : 'fast',
+        };
         if (state.clientLocalSession?.file) {
           startClientTrimExport(request);
         } else if (remoteSource && output?.id) {
@@ -2330,7 +2591,18 @@
       return true;
     }
 
-    state.trim = { submitTrim, isDirty: () => dirty };
+    state.trim = {
+      submitTrim,
+      isDirty: () => dirty,
+      currentRange: () => ({
+        start: Number.isFinite(selectionStart) ? selectionStart : 0,
+        end: Number.isFinite(selectionEnd) ? selectionEnd : duration,
+        duration,
+        selectedDuration: Number.isFinite(selectionStart) && Number.isFinite(selectionEnd)
+          ? Math.max(0, selectionEnd - selectionStart)
+          : duration,
+      }),
+    };
     $('#finishFromTrimBtn').addEventListener('click', () => openExport('trim'));
 
     function toggleSubtitlePanel(force) {
