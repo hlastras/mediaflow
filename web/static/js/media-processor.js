@@ -55,6 +55,7 @@ const AUDIO_CODECS = {
   aac: { ffmpeg: 'aac', extension: 'm4a', args: ['-b:a', '160k'] },
   mp3: { ffmpeg: 'libmp3lame', extension: 'mp3', args: ['-b:a', '192k'] },
   opus: { ffmpeg: 'libopus', extension: 'opus', args: ['-b:a', '128k'] },
+  pcm: { ffmpeg: 'pcm_s16le', extension: 'wav', args: [] },
   vorbis: { ffmpeg: 'libvorbis', extension: 'ogg', args: ['-q:a', '5'] },
 };
 
@@ -94,7 +95,9 @@ function outputDetails(operation, input, requestedFormat, videoCodec, audioCodec
   switch (operation) {
     case EXPORT_OPERATIONS.AUDIO_CONVERT: {
       const audio = codecConfig(AUDIO_CODECS, audioCodec, 'mp3', 'audio');
-      return { extension: audio.extension, mimeType: MIME_TYPES[audio.extension] };
+      const extension = requestedFormat || audio.extension;
+      const mimeType = extension === 'webm' ? 'audio/webm' : MIME_TYPES[extension];
+      return { extension, mimeType: mimeType || MIME_TYPES[audio.extension] };
     }
     case 'audio-mp3':
       return { extension: 'mp3', mimeType: MIME_TYPES.mp3 };

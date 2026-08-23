@@ -80,7 +80,7 @@ test('una fuente VP9 fuerza la conversión compatible aunque se solicite rápido
   assert.equal(plan.precision, 'precise');
 });
 
-test('audio se copia cuando coincide y se convierte para otro formato', () => {
+test('audio siempre se procesa para respetar límites exactos', () => {
   const copied = createClientExportPlan({
     mediaType: 'audio',
     inputAudioCodec: 'aac',
@@ -112,10 +112,12 @@ test('audio se copia cuando coincide y se convierte para otro formato', () => {
     capabilities: capable,
   });
 
-  assert.equal(copied.operation, 'fast-cut');
+  assert.equal(copied.operation, 'audio-convert');
+  assert.equal(copied.category, 'audio');
   assert.equal(converted.operation, 'audio-convert');
   assert.equal(converted.audioCodec, 'mp3');
-  assert.equal(originalWAV.operation, 'fast-cut');
+  assert.equal(originalWAV.operation, 'audio-convert');
+  assert.equal(originalWAV.audioCodec, 'pcm');
   assert.equal(originalWAV.requestedFormat, 'wav');
 });
 

@@ -58,11 +58,11 @@ func TestNativeExportPlansUseSharedOperations(t *testing.T) {
 	if audio.Operation != ExportOperationAudioConvert || !slices.Contains(audio.Args, "libmp3lame") {
 		t.Fatalf("unexpected audio plan: %#v", audio)
 	}
-	originalAudio, err := buildNativeExportPlan("input.mp3", "output.mp3", "mp3", true, fastRequest)
+	originalAudio, err := buildNativeExportPlan("input.wav", "output.wav", "wav", true, fastRequest)
 	if err != nil {
 		t.Fatalf("original audio plan error = %v", err)
 	}
-	if originalAudio.Operation != ExportOperationFastCut || !slices.Contains(originalAudio.Args, "copy") {
+	if originalAudio.Operation != ExportOperationAudioConvert || !slices.Contains(originalAudio.Args, "pcm_s16le") || slices.Contains(originalAudio.Args, "copy") {
 		t.Fatalf("unexpected original audio plan: %#v", originalAudio)
 	}
 }

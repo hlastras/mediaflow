@@ -14,6 +14,7 @@ const AUDIO_BITRATES = Object.freeze({
   mp3: 192_000,
   m4a: 160_000,
   opus: 128_000,
+  wav: 1_536_000,
 });
 
 const DEVICE_PROFILES = Object.freeze({
@@ -62,7 +63,7 @@ function normalizeFormat(value) {
 }
 
 function audioCodecForFormat(format) {
-  return { mp3: 'mp3', m4a: 'aac', opus: 'opus' }[normalizeFormat(format)] || 'aac';
+  return { mp3: 'mp3', m4a: 'aac', opus: 'opus', wav: 'pcm', webm: 'opus' }[normalizeFormat(format)] || 'aac';
 }
 
 function videoBitrate(width, height) {
@@ -154,12 +155,13 @@ export function createClientExportPlan(options = {}) {
 
   if (mediaType === 'audio') {
     precision = EXPORT_PRECISIONS.FAST;
-    const canCopy = originalOutput || inputAudioCodec === targetAudioCodec;
-    if (!canCopy) {
-      operation = EXPORT_OPERATIONS.AUDIO_CONVERT;
-      category = 'audio';
-      warning = `El audio se convertirá a ${targetFormat.toUpperCase()}; no se recodificará vídeo.`;
-    }
+    // Stream copy can only end on encoded packet boundaries. Decode and encode
+    // audio even when preserving its format so millisecond cuts remain exact.
+    operation = EXPORT_OPERATIONS.AUDIO_CONVERT;
+    category = 'audio';
+    warning = originalOutput
+      ? `El audio conservará el formato ${targetFormat.toUpperCase()} y se procesará para respetar exactamente el rango.`
+      : `El audio se convertirá a ${targetFormat.toUpperCase()} y se recortará con precisión; no se recodificará vídeo.`;
   } else if (originalOutput && requestedPrecision === EXPORT_PRECISIONS.FAST) {
     operation = EXPORT_OPERATIONS.FAST_CUT;
   } else {

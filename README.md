@@ -1,5 +1,13 @@
 # MediaFlow
 
+## Documentación técnica
+
+Antes de modificar los flujos multimedia o emprender una refactorización,
+consulta [el registro de decisiones técnicas](DECISIONES_TECNICAS.md). Explica
+las garantías que no son obvias leyendo solamente el código, especialmente la
+precisión de cortes de audio, Web Audio, los dos motores de procesamiento, los
+artefactos remotos y los límites de FFmpeg WASM.
+
 ## Modo de procesamiento
 
 MediaFlow dispone de dos modos explícitos. Si no se configura nada conserva el

@@ -16,6 +16,8 @@ test('normaliza las familias de codecs publicadas por yt-dlp y ffprobe', () => {
   assert.equal(normalizeVideoCodec('vp09.00.41.08'), 'vp9');
   assert.equal(normalizeAudioCodec('mp4a.40.2'), 'aac');
   assert.equal(normalizeAudioCodec('opus'), 'opus');
+  assert.equal(normalizeAudioCodec('pcm_s16le'), 'pcm');
+  assert.ok(CLIENT_MEDIA_CAPABILITIES.outputAudioCodecs.includes('pcm'));
 });
 
 test('rechaza AV1 antes de arrancar FFmpeg WASM', () => {

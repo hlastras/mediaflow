@@ -29,7 +29,7 @@
   let clientExportPlanRequest = 0;
 
   function loadClientExportPolicy() {
-    if (!clientExportPolicyPromise) clientExportPolicyPromise = import('/static/js/client-export-policy.js?v=phase7-1');
+    if (!clientExportPolicyPromise) clientExportPolicyPromise = import('/static/js/client-export-policy.js?v=audio-precision-1');
     return clientExportPolicyPromise;
   }
 
@@ -1288,7 +1288,7 @@
       if (plan.blocked) {
         throw Object.assign(new Error(plan.reasons.join(' ')), { code: 'capacity_exceeded' });
       }
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=phase7-1'));
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=audio-precision-1'));
       state.clientMediaProcessor = processor;
       if (cancelled) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
       const result = await processor.process({
@@ -1523,7 +1523,7 @@
         throw Object.assign(new Error(actualPlan.reasons.join(' ')), { code: 'capacity_exceeded' });
       }
 
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=phase7-1'));
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=audio-precision-1'));
       state.clientMediaProcessor = processor;
       const result = await processor.process({
         input: primaryFile,
@@ -2082,9 +2082,27 @@
     let selectionEnd = null;
     let duration = 0;
     let rangeStop = null;
+    let rangeStopTimer = 0;
+    let preciseAudioContext = null;
+    let preciseAudioPreview = null;
+    let preciseAudioGeneration = 0;
     let raf = 0;
     let dirty = false;
     let waveform = null;
+
+    function currentPlaybackTime() {
+      if (!preciseAudioPreview) return player.currentTime;
+      const elapsed = Math.max(0, preciseAudioPreview.context.currentTime - preciseAudioPreview.startedAt);
+      return clamp(
+        preciseAudioPreview.start + elapsed * preciseAudioPreview.playbackRate,
+        preciseAudioPreview.start,
+        preciseAudioPreview.end,
+      );
+    }
+
+    function playbackIsActive() {
+      return Boolean(preciseAudioPreview) || (!player.paused && !player.ended);
+    }
 
     function setPlayIcon(playing) {
       const icon = $('#ppIcon');
@@ -2097,23 +2115,66 @@
 
     function updatePlaybackUI() {
       if (!duration) return;
-      const ratio = clamp(player.currentTime / duration, 0, 1);
+      const playbackTime = currentPlaybackTime();
+      const ratio = clamp(playbackTime / duration, 0, 1);
       progress.style.width = `${ratio * 100}%`;
       timelinePlayhead.style.left = `${ratio * 100}%`;
       timeline.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
-      $('#currentTime').textContent = secondsToClock(player.currentTime);
+      $('#currentTime').textContent = secondsToClock(playbackTime);
       if (waveCanvas && waveform) {
-        const x = waveform.timeToX(player.currentTime);
+        const x = waveform.timeToX(playbackTime);
         const visible = x >= 0 && x <= waveCanvas.clientWidth;
-        $('#playhead').style.display = visible && !player.paused ? 'block' : 'none';
+        $('#playhead').style.display = visible && playbackIsActive() ? 'block' : 'none';
         $('#playhead').style.transform = `translateX(${x}px)`;
       }
     }
 
     function playbackLoop() {
+      if (!preciseAudioPreview && shouldStopRangePlayback()) {
+        finishRangePlayback();
+        raf = 0;
+        return;
+      }
       updatePlaybackUI();
-      if (player.paused || player.ended) { raf = 0; return; }
+      if (!playbackIsActive()) { raf = 0; return; }
       raf = requestAnimationFrame(playbackLoop);
+    }
+
+    function clearRangeStopTimer() {
+      if (!rangeStopTimer) return;
+      window.clearTimeout(rangeStopTimer);
+      rangeStopTimer = 0;
+    }
+
+    function shouldStopRangePlayback() {
+      return Number.isFinite(rangeStop) && player.currentTime >= rangeStop;
+    }
+
+    function finishRangePlayback() {
+      if (!Number.isFinite(rangeStop)) return false;
+      const stopAt = rangeStop;
+      rangeStop = null;
+      clearRangeStopTimer();
+      player.pause();
+      player.currentTime = stopAt;
+      updatePlaybackUI();
+      return true;
+    }
+
+    function scheduleRangeStop() {
+      clearRangeStopTimer();
+      if (!Number.isFinite(rangeStop) || player.paused || player.ended) return;
+      const remaining = rangeStop - player.currentTime;
+      if (remaining <= 0) {
+        finishRangePlayback();
+        return;
+      }
+      const playbackRate = Math.max(.01, Math.abs(player.playbackRate) || 1);
+      const delay = Math.max(0, remaining / playbackRate * 1000);
+      rangeStopTimer = window.setTimeout(() => {
+        rangeStopTimer = 0;
+        finishRangePlayback();
+      }, delay);
     }
 
     function updateSelectionUI() {
@@ -2177,15 +2238,109 @@
       updateSelectionUI();
     }
 
-    function playRange(start, end) {
+    function playMediaElementRange(start, end) {
       if (!(duration > 0 && end > start)) return;
+      clearRangeStopTimer();
       rangeStop = clamp(end, 0, duration);
       player.currentTime = clamp(start, 0, duration);
-      player.play().catch(() => {});
+      player.play().then(scheduleRangeStop).catch(() => {});
+    }
+
+    function stopPreciseAudioPreview(finalTime, invalidate = true) {
+      if (invalidate) preciseAudioGeneration += 1;
+      const preview = preciseAudioPreview;
+      if (!preview) return false;
+      const stopAt = Number.isFinite(finalTime) ? finalTime : currentPlaybackTime();
+      preciseAudioPreview = null;
+      preview.source.onended = null;
+      try { preview.source.stop(); } catch (_) {}
+      try { preview.source.disconnect(); } catch (_) {}
+      player.currentTime = clamp(stopAt, 0, duration);
+      setPlayIcon(false);
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      updatePlaybackUI();
+      return true;
+    }
+
+    async function playPreciseAudioRange(start, end) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!isAudio || !AudioContextClass || !waveform?.getDecodedBuffer) return false;
+
+      const generation = preciseAudioGeneration + 1;
+      preciseAudioGeneration = generation;
+      stopPreciseAudioPreview(undefined, false);
+      clearRangeStopTimer();
+      rangeStop = null;
+      player.pause();
+
+      try {
+        if (!preciseAudioContext || preciseAudioContext.state === 'closed') {
+          preciseAudioContext = new AudioContextClass();
+        }
+        const resume = preciseAudioContext.state === 'suspended'
+          ? preciseAudioContext.resume()
+          : Promise.resolve();
+        const [buffer] = await Promise.all([waveform.getDecodedBuffer(), resume]);
+        if (generation !== preciseAudioGeneration) return true;
+        if (!buffer) return false;
+
+        const exactStart = clamp(start, 0, Math.min(duration, buffer.duration));
+        const exactEnd = clamp(end, exactStart, Math.min(duration, buffer.duration));
+        if (!(exactEnd > exactStart)) return false;
+
+        const source = preciseAudioContext.createBufferSource();
+        const playbackRate = Math.max(.01, Math.abs(player.playbackRate) || 1);
+        const startedAt = preciseAudioContext.currentTime + .005;
+        source.buffer = buffer;
+        source.playbackRate.value = playbackRate;
+        source.connect(preciseAudioContext.destination);
+        const preview = {
+          context: preciseAudioContext,
+          source,
+          start: exactStart,
+          end: exactEnd,
+          playbackRate,
+          startedAt,
+        };
+        preciseAudioPreview = preview;
+        player.currentTime = exactStart;
+        source.onended = () => {
+          if (preciseAudioPreview !== preview) return;
+          preciseAudioPreview = null;
+          try { source.disconnect(); } catch (_) {}
+          player.currentTime = exactEnd;
+          setPlayIcon(false);
+          if (raf) cancelAnimationFrame(raf);
+          raf = 0;
+          updatePlaybackUI();
+        };
+        source.start(startedAt, exactStart);
+        source.stop(startedAt + (exactEnd - exactStart) / playbackRate);
+        setPlayIcon(true);
+        updatePlaybackUI();
+        if (!raf) raf = requestAnimationFrame(playbackLoop);
+        return true;
+      } catch (_) {
+        if (generation === preciseAudioGeneration) stopPreciseAudioPreview(undefined, false);
+        return false;
+      }
+    }
+
+    function playRange(start, end) {
+      if (!(duration > 0 && end > start)) return;
+      if (!isAudio) {
+        playMediaElementRange(start, end);
+        return;
+      }
+      playPreciseAudioRange(start, end).then((started) => {
+        if (!started) playMediaElementRange(start, end);
+      });
     }
 
     function seekTimeline(event) {
       if (event.target.closest('.timeline-handle')) return;
+      stopPreciseAudioPreview();
       const rect = timeline.getBoundingClientRect();
       player.currentTime = clamp((event.clientX - rect.left) / rect.width, 0, 1) * duration;
       updatePlaybackUI();
@@ -2429,6 +2584,7 @@
         removeWavePointerListeners();
         if (waveCanvas.hasPointerCapture?.(finishedPointer.id)) waveCanvas.releasePointerCapture(finishedPointer.id);
         if (seekOnClick && !finishedPointer.moved) {
+          stopPreciseAudioPreview();
           player.currentTime = finishedPointer.time;
           updatePlaybackUI();
         }
@@ -2477,7 +2633,7 @@
       });
       document.addEventListener('mediaflow:themechange', draw);
       new ResizeObserver(() => { draw(); updateSelectionUI(); }).observe(playerBox);
-      return { draw, reset, reload, zoomAt, timeToX, xToTime };
+      return { draw, reset, reload, zoomAt, timeToX, xToTime, getDecodedBuffer: decode };
     }
 
     waveform = setupWaveform();
@@ -2550,7 +2706,7 @@
           ]);
           if (title) title.textContent = 'Uniendo vídeo y audio en este navegador…';
           if (message) message.textContent = 'La unión conserva los códecs originales y no recodifica el contenido.';
-          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js?v=phase7-1'));
+          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js?v=audio-precision-1'));
           state.clientMediaProcessor = previewProcessor;
           const result = await previewProcessor.process({
             input: videoFile,
@@ -2595,28 +2751,50 @@
     timeline.addEventListener('keydown', (event) => {
       if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       event.preventDefault();
-      player.currentTime = clamp(player.currentTime + (event.key === 'ArrowRight' ? 1 : -1), 0, duration);
+      const playbackTime = currentPlaybackTime();
+      stopPreciseAudioPreview();
+      player.currentTime = clamp(playbackTime + (event.key === 'ArrowRight' ? 1 : -1), 0, duration);
       updatePlaybackUI();
     });
-    $('#ppBtn').addEventListener('click', () => player.paused ? player.play().catch(() => {}) : player.pause());
+    $('#ppBtn').addEventListener('click', () => {
+      if (stopPreciseAudioPreview()) return;
+      preciseAudioGeneration += 1;
+      rangeStop = null;
+      clearRangeStopTimer();
+      if (player.paused) player.play().catch(() => {});
+      else player.pause();
+    });
     player.addEventListener('play', () => { setPlayIcon(true); if (!raf) raf = requestAnimationFrame(playbackLoop); });
-    player.addEventListener('pause', () => { setPlayIcon(false); if (raf) cancelAnimationFrame(raf); raf = 0; updatePlaybackUI(); });
-    player.addEventListener('ended', () => { setPlayIcon(false); rangeStop = null; updatePlaybackUI(); });
+    player.addEventListener('playing', scheduleRangeStop);
+    player.addEventListener('pause', () => {
+      clearRangeStopTimer();
+      setPlayIcon(false);
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      updatePlaybackUI();
+    });
+    player.addEventListener('ended', () => {
+      clearRangeStopTimer();
+      setPlayIcon(false);
+      rangeStop = null;
+      updatePlaybackUI();
+    });
+    player.addEventListener('seeked', scheduleRangeStop);
+    player.addEventListener('ratechange', scheduleRangeStop);
     player.addEventListener('timeupdate', () => {
       updatePlaybackUI();
-      if (Number.isFinite(rangeStop) && player.currentTime >= rangeStop - .025) {
-        player.pause();
-        player.currentTime = rangeStop;
-        rangeStop = null;
-      }
+      if (shouldStopRangePlayback()) finishRangePlayback();
+      else scheduleRangeStop();
     });
 
     $('#markStartBtn').addEventListener('click', () => {
-      const start = Number.isFinite(selectionEnd) ? Math.min(player.currentTime, selectionEnd) : player.currentTime;
+      const playbackTime = currentPlaybackTime();
+      const start = Number.isFinite(selectionEnd) ? Math.min(playbackTime, selectionEnd) : playbackTime;
       setSelection(start, undefined);
     });
     $('#markEndBtn').addEventListener('click', () => {
-      const end = Number.isFinite(selectionStart) ? Math.max(player.currentTime, selectionStart) : player.currentTime;
+      const playbackTime = currentPlaybackTime();
+      const end = Number.isFinite(selectionStart) ? Math.max(playbackTime, selectionStart) : playbackTime;
       setSelection(undefined, end);
     });
     $('#startAtZeroBtn').addEventListener('click', () => setSelection(0, undefined));
@@ -2775,6 +2953,7 @@
     $('#closeSubtitlePanel').addEventListener('click', () => toggleSubtitlePanel(false));
 
     player.addEventListener('loadedmetadata', () => {
+      stopPreciseAudioPreview();
       duration = Number.isFinite(player.duration) ? player.duration : 0;
       selectionStart = null;
       selectionEnd = null;

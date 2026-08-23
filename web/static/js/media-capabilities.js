@@ -28,7 +28,7 @@ export const CLIENT_MEDIA_CAPABILITIES = Object.freeze({
     unknown: 'unverified',
   }),
   outputVideoCodecs: Object.freeze(['h264', 'h265', 'vp8', 'vp9']),
-  outputAudioCodecs: Object.freeze(['aac', 'mp3', 'opus', 'vorbis']),
+  outputAudioCodecs: Object.freeze(['aac', 'mp3', 'opus', 'vorbis', 'pcm']),
 });
 
 export function normalizeVideoCodec(value) {

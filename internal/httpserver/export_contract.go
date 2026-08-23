@@ -112,11 +112,9 @@ func buildNativeExportPlan(inputPath, outputPath, container string, inputIsAudio
 	fastInput := []string{"-hide_banner", "-y", "-ss", start, "-i", inputPath, "-t", duration}
 
 	if inputIsAudio {
-		if request.Output == "original" {
-			return nativeExportPlan{ExportOperationFastCut, container, append(fastInput,
-				"-vn", "-c:a", "copy", outputPath,
-			)}, nil
-		}
+		// Audio packet boundaries are commonly tens of milliseconds apart. Always
+		// decode and encode audio cuts so the requested millisecond is respected,
+		// including when the user keeps the original container.
 		switch container {
 		case "mp3":
 			return nativeExportPlan{ExportOperationAudioConvert, container, append(fastInput,
@@ -130,10 +128,16 @@ func buildNativeExportPlan(inputPath, outputPath, container string, inputIsAudio
 			return nativeExportPlan{ExportOperationAudioConvert, container, append(fastInput,
 				"-vn", "-c:a", "libopus", "-b:a", "128k", outputPath,
 			)}, nil
-		default:
-			return nativeExportPlan{ExportOperationFastCut, container, append(fastInput,
-				"-vn", "-c:a", "copy", outputPath,
+		case "webm":
+			return nativeExportPlan{ExportOperationAudioConvert, container, append(fastInput,
+				"-vn", "-c:a", "libopus", "-b:a", "128k", outputPath,
 			)}, nil
+		case "wav":
+			return nativeExportPlan{ExportOperationAudioConvert, container, append(fastInput,
+				"-vn", "-c:a", "pcm_s16le", outputPath,
+			)}, nil
+		default:
+			return nativeExportPlan{}, newExportRequestError("unsupported_output", "El formato de audio no admite un corte preciso.")
 		}
 	}
 
