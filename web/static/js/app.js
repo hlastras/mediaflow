@@ -2193,30 +2193,69 @@
 
     function bindHandle(handle, surface, which, timeFromX) {
       if (!handle) return;
+      let activePointer = null;
+
+      const removeDragListeners = () => {
+        window.removeEventListener('pointermove', moveHandle);
+        window.removeEventListener('pointerup', stopHandle);
+        window.removeEventListener('pointercancel', cancelHandle);
+        window.removeEventListener('blur', cancelHandle);
+        document.removeEventListener('visibilitychange', cancelHiddenHandle);
+        document.removeEventListener('keydown', cancelHandleWithEscape);
+        handle.removeEventListener('lostpointercapture', cancelHandle);
+      };
+
+      const stopHandle = (event) => {
+        if (!activePointer) return;
+        if (event?.pointerId !== undefined && event.pointerId !== activePointer.id) return;
+        const pointerID = activePointer.id;
+        activePointer = null;
+        removeDragListeners();
+        handle.classList.remove('dragging');
+        if (handle.hasPointerCapture?.(pointerID)) handle.releasePointerCapture(pointerID);
+      };
+
+      const cancelHandle = (event) => stopHandle(event);
+      const cancelHiddenHandle = () => {
+        if (document.visibilityState === 'hidden') stopHandle();
+      };
+      const cancelHandleWithEscape = (event) => {
+        if (event.key !== 'Escape' || !activePointer) return;
+        event.preventDefault();
+        stopHandle();
+      };
+      const moveHandle = (event) => {
+        if (!activePointer || event.pointerId !== activePointer.id) return;
+        // A mouse move without a pressed button means its pointerup was lost.
+        if (event.pointerType !== 'touch' && event.buttons === 0) {
+          stopHandle(event);
+          return;
+        }
+        const rect = surface.getBoundingClientRect();
+        const x = clamp(event.clientX - rect.left, 0, rect.width);
+        const time = timeFromX ? timeFromX(x) : (x / rect.width) * duration;
+        if (which === 'start') {
+          setSelection(Number.isFinite(selectionEnd) ? Math.min(time, selectionEnd) : time, undefined);
+        } else {
+          setSelection(undefined, Number.isFinite(selectionStart) ? Math.max(time, selectionStart) : time);
+        }
+      };
+
       handle.addEventListener('pointerdown', (event) => {
+        if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
         event.preventDefault();
         event.stopPropagation();
-        handle.setPointerCapture(event.pointerId);
+        stopHandle();
+        activePointer = { id: event.pointerId };
+        handle.setPointerCapture?.(event.pointerId);
         handle.classList.add('dragging');
-        const move = (moveEvent) => {
-          const rect = surface.getBoundingClientRect();
-          const x = clamp(moveEvent.clientX - rect.left, 0, rect.width);
-          const time = timeFromX ? timeFromX(x) : (x / rect.width) * duration;
-          if (which === 'start') {
-            setSelection(Number.isFinite(selectionEnd) ? Math.min(time, selectionEnd) : time, undefined);
-          } else {
-            setSelection(undefined, Number.isFinite(selectionStart) ? Math.max(time, selectionStart) : time);
-          }
-        };
-        const stop = () => {
-          handle.classList.remove('dragging');
-          handle.removeEventListener('pointermove', move);
-          handle.removeEventListener('pointerup', stop);
-          handle.removeEventListener('pointercancel', stop);
-        };
-        handle.addEventListener('pointermove', move);
-        handle.addEventListener('pointerup', stop);
-        handle.addEventListener('pointercancel', stop);
+        window.addEventListener('pointermove', moveHandle);
+        window.addEventListener('pointerup', stopHandle);
+        window.addEventListener('pointercancel', cancelHandle);
+        window.addEventListener('blur', cancelHandle);
+        document.addEventListener('visibilitychange', cancelHiddenHandle);
+        document.addEventListener('keydown', cancelHandleWithEscape);
+        handle.addEventListener('lostpointercapture', cancelHandle);
       });
     }
 
@@ -2371,30 +2410,71 @@
       $('#zoomResetBtn')?.addEventListener('click', reset);
 
       let pointer = null;
-      waveCanvas.addEventListener('pointerdown', (event) => {
-        const rect = waveCanvas.getBoundingClientRect();
-        pointer = { id: event.pointerId, x: event.clientX - rect.left, time: xToTime(event.clientX - rect.left), moved: false };
-        waveCanvas.setPointerCapture(event.pointerId);
-      });
-      waveCanvas.addEventListener('pointermove', (event) => {
+
+      const removeWavePointerListeners = () => {
+        window.removeEventListener('pointermove', moveWavePointer);
+        window.removeEventListener('pointerup', finishWavePointer);
+        window.removeEventListener('pointercancel', cancelWavePointer);
+        window.removeEventListener('blur', cancelWavePointer);
+        document.removeEventListener('visibilitychange', cancelHiddenWavePointer);
+        document.removeEventListener('keydown', cancelWavePointerWithEscape);
+        waveCanvas.removeEventListener('lostpointercapture', cancelWavePointer);
+      };
+
+      const endWavePointer = (event, seekOnClick = false) => {
+        if (!pointer) return;
+        if (event?.pointerId !== undefined && event.pointerId !== pointer.id) return;
+        const finishedPointer = pointer;
+        pointer = null;
+        removeWavePointerListeners();
+        if (waveCanvas.hasPointerCapture?.(finishedPointer.id)) waveCanvas.releasePointerCapture(finishedPointer.id);
+        if (seekOnClick && !finishedPointer.moved) {
+          player.currentTime = finishedPointer.time;
+          updatePlaybackUI();
+        }
+      };
+
+      const finishWavePointer = (event) => endWavePointer(event, true);
+      const cancelWavePointer = (event) => endWavePointer(event, false);
+      const cancelHiddenWavePointer = () => {
+        if (document.visibilityState === 'hidden') endWavePointer();
+      };
+      const cancelWavePointerWithEscape = (event) => {
+        if (event.key !== 'Escape' || !pointer) return;
+        event.preventDefault();
+        endWavePointer();
+      };
+      const moveWavePointer = (event) => {
         if (!pointer || pointer.id !== event.pointerId) return;
+        // This recovers from browsers occasionally dropping pointerup while
+        // still delivering hover moves after the mouse button was released.
+        if (event.pointerType !== 'touch' && event.buttons === 0) {
+          finishWavePointer(event);
+          return;
+        }
         const rect = waveCanvas.getBoundingClientRect();
         const x = clamp(event.clientX - rect.left, 0, rect.width);
         if (Math.abs(x - pointer.x) > 3) pointer.moved = true;
         if (!pointer.moved) return;
         const current = xToTime(x);
         setSelection(Math.min(pointer.time, current), Math.max(pointer.time, current));
-      });
-      const finishPointer = (event) => {
-        if (!pointer || pointer.id !== event.pointerId) return;
-        if (!pointer.moved) {
-          player.currentTime = pointer.time;
-          updatePlaybackUI();
-        }
-        pointer = null;
       };
-      waveCanvas.addEventListener('pointerup', finishPointer);
-      waveCanvas.addEventListener('pointercancel', () => { pointer = null; });
+
+      waveCanvas.addEventListener('pointerdown', (event) => {
+        if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+        event.preventDefault();
+        endWavePointer();
+        const rect = waveCanvas.getBoundingClientRect();
+        pointer = { id: event.pointerId, x: event.clientX - rect.left, time: xToTime(event.clientX - rect.left), moved: false };
+        waveCanvas.setPointerCapture?.(event.pointerId);
+        window.addEventListener('pointermove', moveWavePointer);
+        window.addEventListener('pointerup', finishWavePointer);
+        window.addEventListener('pointercancel', cancelWavePointer);
+        window.addEventListener('blur', cancelWavePointer);
+        document.addEventListener('visibilitychange', cancelHiddenWavePointer);
+        document.addEventListener('keydown', cancelWavePointerWithEscape);
+        waveCanvas.addEventListener('lostpointercapture', cancelWavePointer);
+      });
       document.addEventListener('mediaflow:themechange', draw);
       new ResizeObserver(() => { draw(); updateSelectionUI(); }).observe(playerBox);
       return { draw, reset, reload, zoomAt, timeToX, xToTime };
