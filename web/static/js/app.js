@@ -1294,7 +1294,7 @@
       if (plan.blocked) {
         throw Object.assign(new Error(plan.reasons.join(' ')), { code: 'capacity_exceeded' });
       }
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=audio-precision-1'));
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=preview-mux-1'));
       state.clientMediaProcessor = processor;
       if (cancelled) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
       const result = await processor.process({
@@ -1529,7 +1529,7 @@
         throw Object.assign(new Error(actualPlan.reasons.join(' ')), { code: 'capacity_exceeded' });
       }
 
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=audio-precision-1'));
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=preview-mux-1'));
       state.clientMediaProcessor = processor;
       const result = await processor.process({
         input: primaryFile,
@@ -2831,12 +2831,12 @@
           useRemoteAudioFile(audioFile);
           if (title) title.textContent = 'Uniendo vídeo y audio en este navegador…';
           if (message) message.textContent = 'La unión conserva los códecs originales y no recodifica el contenido.';
-          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js?v=audio-precision-1'));
+          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js?v=preview-mux-1'));
           state.clientMediaProcessor = previewProcessor;
           const result = await previewProcessor.process({
             input: videoFile,
             audioInput: audioFile,
-            operation: 'fast-cut',
+            operation: 'preview-mux',
             mode: 'single',
             requestedFormat: remoteSource.previewContainer,
             duration: remoteSource.durationSeconds,

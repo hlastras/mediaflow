@@ -17,6 +17,7 @@ const MAX_INPUT_BYTES = 2 * 1024 * 1024 * 1024;
 const LOAD_TIMEOUT_MS = 120000;
 const DEFAULT_VIDEO_ENCODER_THREADS = 3;
 const MAX_VIDEO_ENCODER_THREADS = 16;
+const PREVIEW_MUX_OPERATION = 'preview-mux';
 
 const MIME_TYPES = {
   ogg: 'audio/ogg',
@@ -116,6 +117,10 @@ function outputDetails(operation, input, requestedFormat, videoCodec, audioCodec
       const extension = requestedFormat || inputExtension;
       return { extension, mimeType: MIME_TYPES[extension] || input.type || 'application/octet-stream' };
     }
+    case PREVIEW_MUX_OPERATION: {
+      const extension = requestedFormat || inputExtension;
+      return { extension, mimeType: MIME_TYPES[extension] || input.type || 'application/octet-stream' };
+    }
     default:
       throw new MediaProcessorError('unsupported_operation', `Operación no compatible: ${operation}`);
   }
@@ -158,6 +163,21 @@ function operationArgs({
   const containerFinish = outputPath.endsWith('.mp4') || outputPath.endsWith('.m4a') ? mp4Finish : [];
 
   switch (operation) {
+    case PREVIEW_MUX_OPERATION:
+      if (!audioInputPath) {
+        throw new MediaProcessorError('invalid_input', 'La unión de previsualización necesita una pista de audio.');
+      }
+      // Some extractors (notably Instagram) omit the media duration entirely.
+      // Mux until EOF instead of turning missing metadata into an invalid 0..0 cut.
+      return [
+        '-i', inputPath,
+        '-i', audioInputPath,
+        '-map', '0:v:0?', '-map', '1:a:0?',
+        '-c', 'copy',
+        '-avoid_negative_ts', 'make_zero',
+        ...(outputPath.endsWith('.mp4') ? mp4Finish : []),
+        outputPath,
+      ];
     case EXPORT_OPERATIONS.FAST_CUT:
       if (audioInputPath) {
         return [
@@ -443,10 +463,12 @@ export class MediaProcessor extends EventTarget {
     const totalDuration = seconds(options.duration, 0);
     const start = clamp(seconds(options.start, 0), 0, totalDuration || Number.MAX_SAFE_INTEGER);
     const end = clamp(seconds(options.end, totalDuration), start, totalDuration || Number.MAX_SAFE_INTEGER);
-    if (!(end > start)) {
+    if (operation !== PREVIEW_MUX_OPERATION && !(end > start)) {
       throw new MediaProcessorError('invalid_range', 'El final debe ser posterior al inicio.');
     }
-    const selectedDuration = end - start;
+    const selectedDuration = operation === PREVIEW_MUX_OPERATION
+      ? totalDuration
+      : end - start;
     const output = outputDetails(operation, input, requestedFormat, videoCodec, audioCodec);
     const outputName = `${safeStem(input.name)}-mediaflow.${output.extension}`;
     const mountPoint = '/mediaflow-input';
