@@ -45,6 +45,7 @@ ser necesaria.
 | DT-015 | Vigente | Compartir el contrato de exportación entre motores, aunque su transporte de progreso sea distinto. |
 | DT-016 | Pendiente | Mantener subtítulos fuera del flujo principal hasta disponer de transcripción/traducción. |
 | DT-017 | Vigente | Evolucionar el backend hacia un monolito modular solo después de caracterizar todos los casos de uso. |
+| DT-018 | Vigente | Vídeo y waveform son dos vistas del mismo rango; cambiar de vista no cambia la salida. |
 
 ## 3. Decisiones detalladas
 
@@ -460,6 +461,34 @@ endpoints, no según responsabilidades reales.
 El análisis completo y el orden propuesto viven en
 `PENDIENTES_ARQUITECTURA_BACKEND.md`.
 
+### DT-018 — Vídeo y waveform son vistas, no trabajos distintos
+
+**Contexto**
+
+Los silencios y golpes se localizan mejor en la onda, pero abrir «Editar audio»
+como un trabajo independiente hace que la exportación natural pase a ser solo
+audio. Además, los vídeos verticales quedaban recortados si la miniatura o el
+reproductor rellenaban un marco horizontal por anchura.
+
+**Decisión**
+
+- Un trabajo cuyo origen es vídeo conserva `mediaType=video` durante todo el
+  flujo y se exporta como vídeo con audio.
+- El toggle de P3 cambia únicamente la vista entre imagen y waveform; el rango,
+  timecodes, barra de progreso y estado de exportación son compartidos.
+- La vista de audio usa `preview_audio` cuando existe. En archivos locales o
+  modo servidor puede decodificar el audio del propio contenedor como fallback.
+- Miniaturas y reproductores usan encaje completo (`contain`). Cuando el medio
+  es vertical, el reproductor fija el alto y deja bandas laterales en vez de
+  ampliar o recortar la imagen.
+
+**Consecuencia**
+
+No implementar el cambio de vista mediante una nueva navegación a «Editar
+audio» ni mutar `remoteSource.editMediaType`: eso cambiaría las opciones y el
+contrato de exportación. La waveform de un vídeo puede cargarse de forma
+diferida al abrir la vista Audio.
+
 ## 4. Dirección de producto todavía no consolidada
 
 Estas ideas explican partes temporales de la UI, pero no deben tratarse todavía
@@ -467,9 +496,6 @@ como invariantes implementadas:
 
 - La selección de calidad en la modal previa es temporal. La dirección deseada
   es seleccionar la calidad final al exportar.
-- Vídeo y audio deberían acabar siendo dos vistas del mismo medio y del mismo
-  rango mediante un toggle en P3, de modo que se pueda seleccionar observando
-  la waveform y volver al vídeo sin perder el corte.
 - La Fase 6 añadirá transcripción, traducción, WebVTT/SRT y quemado solo cuando
   exista el servicio correspondiente.
 - El progreso asíncrono del recorte servidor y los nombres finales sugeridos

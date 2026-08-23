@@ -43,11 +43,14 @@ aplicación no lo persiste en el servidor, IndexedDB ni OPFS.
 
 Para una URL remota, el análisis crea una sesión persistente y comienza a
 descargar en paralelo el vídeo de trabajo seleccionado y una pista de audio
-independiente. **Editar audio** usa exclusivamente esa pista para reproducir y
-dibujar la onda. **Editar vídeo** usa la variante compatible seleccionada hasta
-1080p y, cuando vídeo y audio llegan separados, el navegador los une sin
+independiente. En el editor de vídeo, el toggle **Vídeo/Audio** permite definir
+el mismo rango sobre la imagen o sobre la onda sin cambiar la salida: al
+exportar sigue generándose vídeo con audio. La waveform reutiliza la pista de
+audio independiente. El vídeo usa la variante compatible seleccionada hasta
+1080p y, cuando ambas pistas llegan separadas, el navegador las une sin
 recodificar mediante FFmpeg WASM. El servidor nunca realiza ese mux en modo
-cliente. Los artefactos usan IDs opacos, caché privada hasta su
+cliente. Las miniaturas y reproductores usan encaje completo para no recortar
+medios verticales. Los artefactos usan IDs opacos, caché privada hasta su
 caducidad y se sirven con `HEAD` y `Range`; pulsar **Nuevo** cancela/descarta la sesión. La exportación
 solicita la calidad final mediante el `sourceId`: el backend descarga las pistas
 sin recodificarlas y el navegador las transfiere, recorta, combina cuando sea

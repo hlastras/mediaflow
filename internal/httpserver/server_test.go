@@ -37,6 +37,37 @@ func TestTrimTemplateRendersRemoteExportCodecMetadata(t *testing.T) {
 	}
 }
 
+func TestTrimTemplateRendersSharedVideoAndAudioViewsOnlyForVideo(t *testing.T) {
+	server := &Server{
+		templates:      mustBuildTemplates(filepath.Join("..", "..", "web", "templates")),
+		processingMode: ProcessingModeClient,
+	}
+
+	videoData := server.page("MediaFlow – Cortar")
+	videoData.MediaURL = "/media/example.mp4"
+	var videoRendered bytes.Buffer
+	if err := server.templates["trim"].ExecuteTemplate(&videoRendered, "content", videoData); err != nil {
+		t.Fatalf("render video trim: %v", err)
+	}
+	videoBody := videoRendered.String()
+	for _, expected := range []string{`id="mediaViewToggle"`, `id="viewVideoBtn"`, `id="viewAudioBtn"`, `id="waveformView"`, `<video id="trimPlayer"`} {
+		if !strings.Contains(videoBody, expected) {
+			t.Fatalf("video trim is missing %q", expected)
+		}
+	}
+
+	audioData := server.page("MediaFlow – Cortar")
+	audioData.MediaURL = "/media/example.mp3"
+	audioData.IsAudio = true
+	var audioRendered bytes.Buffer
+	if err := server.templates["trim"].ExecuteTemplate(&audioRendered, "content", audioData); err != nil {
+		t.Fatalf("render audio trim: %v", err)
+	}
+	if body := audioRendered.String(); strings.Contains(body, `id="mediaViewToggle"`) || !strings.Contains(body, `<audio id="trimPlayer"`) {
+		t.Fatalf("audio trim rendered an invalid view switcher: %s", body)
+	}
+}
+
 func TestEnvEnabled(t *testing.T) {
 	for _, value := range []string{"1", "true", "TRUE", "yes", "on"} {
 		t.Run(value, func(t *testing.T) {

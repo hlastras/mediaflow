@@ -57,9 +57,23 @@
       <h1 id="workspaceTitle">{{ with .LocalMedia }}{{ .OriginalName }}{{ else }}{{ with .RemoteSource }}{{ .Title }}{{ else }}{{ if .MediaURL }}Medio preparado{{ else }}No hay medio preparado{{ end }}{{ end }}{{ end }}</h1>
       <span class="mono" id="workspaceDuration">--:--</span>
     </div>
-    <button class="btn secondary subtitle-toggle" id="subtitleToggle" type="button" aria-expanded="false" aria-controls="subtitlePanel">
-      <span class="cc-icon">CC</span> Subtítulos <span class="todo-dot" aria-label="Pendiente"></span>
-    </button>
+    <div class="workspace-context-actions">
+      {{ if and (not .IsAudio) (or .MediaURL .ClientLocal .RemoteSource) }}
+        <div class="media-view-toggle" id="mediaViewToggle" role="group" aria-label="Vista del área de trabajo">
+          <button class="media-view-option is-active" id="viewVideoBtn" type="button" data-media-view="video" aria-pressed="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z" /><rect x="2" y="6" width="14" height="12" rx="2" /></svg>
+            Vídeo
+          </button>
+          <button class="media-view-option" id="viewAudioBtn" type="button" data-media-view="audio" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v2M8 8v8M12 4v16M16 7v10M20 10v4" /></svg>
+            Audio
+          </button>
+        </div>
+      {{ end }}
+      <button class="btn secondary subtitle-toggle" id="subtitleToggle" type="button" aria-expanded="false" aria-controls="subtitlePanel">
+        <span class="cc-icon">CC</span> Subtítulos <span class="todo-dot" aria-label="Pendiente"></span>
+      </button>
+    </div>
   </div>
 
   <div class="workspace-layout">
@@ -67,8 +81,12 @@
       <div class="media-well{{ if .IsAudio }} audio-well{{ end }}" id="playerBox">
         {{ if or .MediaURL .ClientLocal .RemoteSource }}
           {{ if .IsAudio }}
-            <canvas id="waveCanvas"></canvas>
             <audio id="trimPlayer" preload="metadata"{{ if .MediaURL }} src="{{ .MediaURL }}"{{ end }}></audio>
+          {{ else }}
+            <video id="trimPlayer" preload="metadata"{{ if .MediaURL }} src="{{ .MediaURL }}"{{ end }} playsinline></video>
+          {{ end }}
+          <div class="waveform-view{{ if not .IsAudio }} is-hidden{{ end }}" id="waveformView">
+            <canvas id="waveCanvas"></canvas>
             <div id="playhead" class="playhead"></div>
             <div class="waveform-handle start" id="waveformHandleStart"><span></span></div>
             <div class="waveform-handle end" id="waveformHandleEnd"><span></span></div>
@@ -84,10 +102,7 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg>
               </button>
             </div>
-            <div class="wave-range-labels mono"><span id="waveRangeStart">00:00:00</span><span id="waveRangeEnd">00:00:00</span></div>
-          {{ else }}
-            <video id="trimPlayer" preload="metadata"{{ if .MediaURL }} src="{{ .MediaURL }}"{{ end }} playsinline></video>
-          {{ end }}
+          </div>
           {{ with .RemoteSource }}
             <div class="remote-preview-status{{ if $.MediaURL }} is-hidden{{ end }}" id="remotePreviewStatus" role="status" aria-live="polite">
               <span class="spinner" aria-hidden="true"></span>

@@ -17,6 +17,7 @@
     clientMediaProcessor: null,
     clientExportPlan: null,
     remotePreviewObjectURL: null,
+    remoteAudioPreviewObjectURL: null,
     trim: null,
     processingMode: document.documentElement.dataset.processingMode === 'client' ? 'client' : 'server',
   };
@@ -176,6 +177,10 @@
     if (state.remotePreviewObjectURL) {
       URL.revokeObjectURL(state.remotePreviewObjectURL);
       state.remotePreviewObjectURL = null;
+    }
+    if (state.remoteAudioPreviewObjectURL) {
+      URL.revokeObjectURL(state.remoteAudioPreviewObjectURL);
+      state.remoteAudioPreviewObjectURL = null;
     }
     releasePendingClientDownload();
     state.clientLocalSession?.release?.();
@@ -442,6 +447,7 @@
     const thumbnail = $('#mediaThumbnail');
     const image = $('#mediaThumbnailImage');
     thumbnail?.classList.remove('has-thumbnail');
+    thumbnail?.classList.toggle('is-portrait', Number(resolved.height) > Number(resolved.width));
     if (!image) return;
     image.onload = () => {
       image.classList.remove('is-hidden');
@@ -2042,6 +2048,7 @@
       return;
     }
     const isAudio = workspace.dataset.audio === 'true';
+    let audioView = isAudio;
     if (remoteSource) remoteSource.editMediaType = isAudio ? 'audio' : 'video';
     const media = clientSession?.file?.name || remoteSource?.title || new URLSearchParams(location.search).get('media') || workspace.dataset.mediaUrl.split('/').pop();
     state.localMedia = clientSession ? {
@@ -2067,6 +2074,7 @@
     $('#newJobBtn')?.classList.remove('is-hidden');
 
     const playerBox = $('#playerBox');
+    const waveformView = $('#waveformView');
     const waveCanvas = $('#waveCanvas');
     const timeline = $('#timeline');
     const progress = $('#tlProgress');
@@ -2089,6 +2097,16 @@
     let raf = 0;
     let dirty = false;
     let waveform = null;
+    let waveformAudioSource = remoteSource?.audioPreviewArtifactId
+      ? `/api/artifacts/${encodeURIComponent(remoteSource.audioPreviewArtifactId)}/content`
+      : (clientSession?.objectURL || workspace.dataset.mediaUrl || player.currentSrc || player.src || '');
+
+    function syncVideoOrientation() {
+      if (isAudio || !(player instanceof HTMLVideoElement)) return;
+      const width = player.videoWidth || state.localMedia?.width || remoteSource?.width || 0;
+      const height = player.videoHeight || state.localMedia?.height || remoteSource?.height || 0;
+      playerBox.classList.toggle('is-portrait', width > 0 && height > width);
+    }
 
     function currentPlaybackTime() {
       if (!preciseAudioPreview) return player.currentTime;
@@ -2213,7 +2231,7 @@
         summary.textContent = `Corte: ${secondsToTimecode(selectionStart)} → ${secondsToTimecode(selectionEnd)} · ${humanDuration(selectionEnd - selectionStart)}`;
       }
 
-      if (waveCanvas && waveform) {
+      if (audioView && waveCanvas && waveform) {
         const width = waveCanvas.clientWidth;
         const startX = startSet ? waveform.timeToX(selectionStart) : NaN;
         const endX = endSet ? waveform.timeToX(selectionEnd) : NaN;
@@ -2224,6 +2242,9 @@
         if (startVisible) waveHandleStart.style.left = `${startX}px`;
         if (endVisible) waveHandleEnd.style.left = `${endX}px`;
         waveform.draw();
+      } else if (waveform) {
+        waveHandleStart.style.display = 'none';
+        waveHandleEnd.style.display = 'none';
       }
     }
 
@@ -2265,7 +2286,7 @@
 
     async function playPreciseAudioRange(start, end) {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (!isAudio || !AudioContextClass || !waveform?.getDecodedBuffer) return false;
+      if (!audioView || !AudioContextClass || !waveform?.getDecodedBuffer) return false;
 
       const generation = preciseAudioGeneration + 1;
       preciseAudioGeneration = generation;
@@ -2329,7 +2350,7 @@
 
     function playRange(start, end) {
       if (!(duration > 0 && end > start)) return;
-      if (!isAudio) {
+      if (!audioView) {
         playMediaElementRange(start, end);
         return;
       }
@@ -2437,7 +2458,7 @@
       async function decode() {
         if (decoded) return decoded;
         if (loading) return loading;
-        const source = player.currentSrc || player.src;
+        const source = waveformAudioSource || player.currentSrc || player.src;
         if (!source) return null;
         loading = (async () => {
           try {
@@ -2450,6 +2471,7 @@
             await context.close();
             return decoded;
           } catch (_) {
+            loading = null;
             return null;
           }
         })();
@@ -2467,6 +2489,7 @@
       }
 
       async function draw() {
+        if (!(duration > 0)) return;
         const buffer = decoded || await decode();
         const dpr = Math.max(1, window.devicePixelRatio || 1);
         const width = Math.max(1, Math.floor(waveCanvas.clientWidth));
@@ -2527,8 +2550,6 @@
           level.textContent = `${zoom.toFixed(zoom < 100 ? 1 : 0)}×`;
           level.title = `Zoom máximo para este audio: ${maximum.toFixed(maximum < 100 ? 1 : 0)}×`;
         }
-        $('#waveRangeStart').textContent = secondsToClock(viewportStart, true);
-        $('#waveRangeEnd').textContent = secondsToClock(viewportEnd, true);
         updateSelectionUI();
       }
 
@@ -2575,7 +2596,14 @@
         decoded = null;
         loading = null;
         reset();
-        draw();
+        if (audioView) draw();
+      }
+
+      function setSource(source) {
+        const next = String(source || '');
+        if (next === waveformAudioSource && (decoded || loading)) return;
+        waveformAudioSource = next;
+        reload();
       }
 
       playerBox.addEventListener('wheel', (event) => {
@@ -2668,9 +2696,14 @@
         document.addEventListener('keydown', cancelWavePointerWithEscape);
         waveCanvas.addEventListener('lostpointercapture', cancelWavePointer);
       });
-      document.addEventListener('mediaflow:themechange', draw);
-      new ResizeObserver(() => { draw(); updateSelectionUI(); }).observe(playerBox);
-      return { draw, reset, reload, zoomAt, panByPixels, timeToX, xToTime, getDecodedBuffer: decode };
+      document.addEventListener('mediaflow:themechange', () => {
+        if (audioView) draw();
+      });
+      new ResizeObserver(() => {
+        if (audioView) draw();
+        updateSelectionUI();
+      }).observe(playerBox);
+      return { draw, reset, reload, setSource, zoomAt, panByPixels, timeToX, xToTime, getDecodedBuffer: decode };
     }
 
     waveform = setupWaveform();
@@ -2679,14 +2712,67 @@
     bindHandle(waveHandleStart, waveCanvas, 'start', (x) => waveform.xToTime(x));
     bindHandle(waveHandleEnd, waveCanvas, 'end', (x) => waveform.xToTime(x));
 
+    function setEditorView(view) {
+      const nextAudioView = isAudio || view === 'audio';
+      if (audioView === nextAudioView && workspace.dataset.view) return;
+      const playbackTime = currentPlaybackTime();
+      stopPreciseAudioPreview(playbackTime);
+      clearRangeStopTimer();
+      rangeStop = null;
+      player.pause();
+      player.currentTime = clamp(playbackTime, 0, duration || playbackTime);
+      audioView = nextAudioView;
+      workspace.dataset.view = audioView ? 'audio' : 'video';
+      playerBox.classList.toggle('audio-well', audioView);
+      player.classList.toggle('is-hidden', audioView && !isAudio);
+      waveformView?.classList.toggle('is-hidden', !audioView);
+      $$('#mediaViewToggle [data-media-view]').forEach((button) => {
+        const active = button.dataset.mediaView === (audioView ? 'audio' : 'video');
+        button.classList.toggle('is-active', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
+      if (audioView) {
+        window.requestAnimationFrame(() => {
+          waveform?.draw();
+          updateSelectionUI();
+          updatePlaybackUI();
+        });
+      } else {
+        updateSelectionUI();
+        updatePlaybackUI();
+      }
+    }
+
+    $$('#mediaViewToggle [data-media-view]').forEach((button) => {
+      button.addEventListener('click', () => setEditorView(button.dataset.mediaView));
+    });
+    setEditorView(isAudio ? 'audio' : 'video');
+
+    function useRemoteAudioFile(file) {
+      if (!file) return;
+      if (state.remoteAudioPreviewObjectURL) URL.revokeObjectURL(state.remoteAudioPreviewObjectURL);
+      state.remoteAudioPreviewObjectURL = URL.createObjectURL(file);
+      waveform?.setSource(state.remoteAudioPreviewObjectURL);
+    }
+
     async function hydrateRemotePreview() {
-      if (!remoteSource || player.getAttribute('src')) return;
+      if (!remoteSource) return;
+      if (player.getAttribute('src')) {
+        if (!isAudio && remoteSource.audioPreviewJobId && remoteSource.audioPreviewJobId !== remoteJobID) {
+          pollJob(remoteSource.audioPreviewJobId).then((audioJob) => {
+            const artifactURL = audioJob.artifacts?.[0]?.url;
+            if (artifactURL) waveform?.setSource(artifactURL);
+          }).catch(() => waveform?.setSource(player.currentSrc || player.src));
+        }
+        return;
+      }
       const status = $('#remotePreviewStatus');
       const title = $('#remotePreviewTitle');
       const message = $('#remotePreviewMessage');
       const cancel = $('#cancelRemotePreviewBtn');
       const previewJobIDs = [remoteJobID];
       const needsClientMux = !isAudio && !remoteSource.previewHasAudio;
+      const needsWaveformAudio = !isAudio && remoteSource.audioPreviewJobId && remoteSource.audioPreviewJobId !== remoteJobID;
       if (remoteSource.audioPreviewJobId && remoteSource.audioPreviewJobId !== remoteJobID) {
         previewJobIDs.push(remoteSource.audioPreviewJobId);
       }
@@ -2717,14 +2803,15 @@
           if (message) message.textContent = progressJob.message || 'La descarga continúa en segundo plano.';
         };
         const videoJobPromise = pollJob(remoteJobID, (job) => updateProgress(job, isAudio ? 'Preparando audio' : 'Preparando vídeo'));
-        const audioJobPromise = needsClientMux
+        const audioJobPromise = needsWaveformAudio
           ? pollJob(remoteSource.audioPreviewJobId, (job) => updateProgress(job, 'Preparando audio'))
           : null;
         const [job, audioJob] = await Promise.all([videoJobPromise, audioJobPromise]);
+        const audioArtifact = audioJob?.artifacts?.[0];
+        if (audioArtifact?.url) waveform?.setSource(audioArtifact.url);
 
         if (needsClientMux) {
           const videoArtifact = job.artifacts?.[0];
-          const audioArtifact = audioJob?.artifacts?.[0];
           if (!videoArtifact?.url || !audioArtifact?.url) {
             throw new Error('El backend no devolvió las pistas separadas de previsualización.');
           }
@@ -2741,6 +2828,7 @@
             fetchRemoteArtifact(videoArtifact, transferController.signal, (loaded) => reportTransfer(videoArtifact, loaded)),
             fetchRemoteArtifact(audioArtifact, transferController.signal, (loaded) => reportTransfer(audioArtifact, loaded)),
           ]);
+          useRemoteAudioFile(audioFile);
           if (title) title.textContent = 'Uniendo vídeo y audio en este navegador…';
           if (message) message.textContent = 'La unión conserva los códecs originales y no recodifica el contenido.';
           ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js?v=audio-precision-1'));
@@ -2992,12 +3080,11 @@
     player.addEventListener('loadedmetadata', () => {
       stopPreciseAudioPreview();
       duration = Number.isFinite(player.duration) ? player.duration : 0;
+      syncVideoOrientation();
       selectionStart = null;
       selectionEnd = null;
       $('#workspaceDuration').textContent = secondsToClock(duration, true);
       $('#totalTime').textContent = secondsToClock(duration);
-      $('#waveRangeStart') && ($('#waveRangeStart').textContent = secondsToClock(0, true));
-      $('#waveRangeEnd') && ($('#waveRangeEnd').textContent = secondsToClock(duration, true));
       if (waveform?.reload) waveform.reload();
       else waveform?.reset();
       updateSelectionUI();
