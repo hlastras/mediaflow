@@ -1,0 +1,15 @@
+.git
+.gitignore
+.agents
+.codex
+
+discard
+mediaflow
+mediaflow-bin
+
+*.md
+data-example.json
+index.html
+new_frontend_desing
+styles
+test
