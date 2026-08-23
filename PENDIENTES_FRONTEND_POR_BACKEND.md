@@ -94,18 +94,22 @@ La propagación de estos metadatos a P3 se resolverá junto con el modelo de ses
 **Comportamiento implementado**
 
 1. En modo cliente, `POST /api/formats` crea un `sourceId` opaco, persiste un
-   manifiesto privado y arranca inmediatamente el proxy.
-2. La selección favorece un formato progresivo 360p/480p. Si el proveedor solo
-   ofrece vídeo y audio separados, descarga H.264 y la pista AAC original y los
-   combina sin recodificar.
+   manifiesto privado y arranca inmediatamente dos preparaciones concurrentes:
+   vídeo ligero y audio independiente.
+2. La selección de vídeo favorece un formato progresivo 360p/480p. La pista de
+   audio prioriza el idioma original, evita doblajes automáticos y elige la
+   mayor calidad compatible. Si el proveedor solo ofrece vídeo y audio
+   separados, el navegador los combina sin recodificar mediante FFmpeg WASM.
 3. P2 publica estado y progreso real, permite cancelar y conserva disponibles
    **Editar vídeo**, **Editar audio** y **Descargar**.
-4. Ambos botones de edición abren P3 inmediatamente con el mismo `sourceId`. Si
-   el trabajo continúa, el reproductor muestra el estado y los controles quedan
-   inactivos hasta que el artefacto está listo.
+4. Ambos botones de edición abren P3 inmediatamente con el mismo `sourceId`.
+   Audio puede estar disponible antes que vídeo y la onda nunca descarga el
+   proxy de vídeo. Si una preparación continúa, el reproductor muestra su
+   estado y los controles quedan inactivos hasta que el artefacto necesario
+   está listo.
 5. El artefacto se sirve con ID opaco mediante
    `/api/artifacts/:artifactId/content`, incluyendo `HEAD`, `Content-Length`,
-   MIME, `Accept-Ranges` y respuestas `206`.
+   MIME, caché privada hasta la caducidad, `Accept-Ranges` y respuestas `206`.
 6. Los manifiestos y estados sobreviven al reinicio. Un trabajo que estaba en
    curso se marca como error recuperable; uno terminado sigue reproduciéndose.
 7. TTL, cuota total, límite por artefacto, concurrencia y recolección periódica

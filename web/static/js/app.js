@@ -15,6 +15,7 @@
     pendingClientDownload: null,
     clientExportController: null,
     clientMediaProcessor: null,
+    remotePreviewObjectURL: null,
     trim: null,
     processingMode: document.documentElement.dataset.processingMode === 'client' ? 'client' : 'server',
   };
@@ -158,6 +159,10 @@
     state.clientExportController = null;
     state.clientMediaProcessor?.dispose?.();
     state.clientMediaProcessor = null;
+    if (state.remotePreviewObjectURL) {
+      URL.revokeObjectURL(state.remotePreviewObjectURL);
+      state.remotePreviewObjectURL = null;
+    }
     releasePendingClientDownload();
     state.clientLocalSession?.release?.();
     state.clientLocalSession = null;
@@ -363,6 +368,9 @@
       rejectedFormats: Number(element.dataset.rejectedFormats) || 0,
       previewJobId: element.dataset.previewJobId || '',
       previewArtifactId: element.dataset.previewArtifactId || '',
+      audioPreviewJobId: element.dataset.audioPreviewJobId || '',
+      audioPreviewArtifactId: element.dataset.audioPreviewArtifactId || '',
+      previewHasAudio: element.dataset.previewHasAudio === 'true',
       expiresAt: element.dataset.expiresAt || '',
     };
   }
@@ -1379,14 +1387,37 @@
   async function monitorRemotePreview() {
     const metadata = state.remoteSource;
     if (!metadata?.previewJobId) return;
+    const previews = [
+      { id: metadata.previewJobId, label: metadata.mediaType === 'audio' ? 'Audio' : 'Vídeo' },
+      ...(metadata.audioPreviewJobId && metadata.audioPreviewJobId !== metadata.previewJobId
+        ? [{ id: metadata.audioPreviewJobId, label: 'Audio' }]
+        : []),
+    ];
+    const latest = new Map(previews.map((preview) => [preview.id, { state: 'pending', percent: 0, message: '' }]));
+    const render = () => {
+      const entries = previews.map((preview) => ({ ...preview, job: latest.get(preview.id) }));
+      const failed = entries.find(({ job }) => job?.state === 'error' || job?.state === 'cancelled');
+      if (failed) {
+        renderRemotePreviewState({ state: failed.job.state, message: `${failed.label}: ${failed.job.message || 'No se pudo preparar.'}` });
+        return;
+      }
+      if (entries.every(({ job }) => job?.state === 'done')) {
+        renderRemotePreviewState({ state: 'done', percent: 100, message: 'Audio y vídeo listos' });
+        return;
+      }
+      const percent = entries.reduce((sum, { job }) => sum + clamp(Number(job?.percent) || 0, 0, 100), 0) / entries.length;
+      const details = entries.map(({ label, job }) => `${label} ${Math.round(clamp(Number(job?.percent) || 0, 0, 100))} %`).join(' · ');
+      renderRemotePreviewState({ state: 'running', percent, message: details });
+    };
     const cancel = $('#cancelPreviewBtn');
     if (cancel && !cancel.dataset.wired) {
       cancel.dataset.wired = 'true';
       cancel.addEventListener('click', async () => {
         cancel.disabled = true;
         try {
-          const job = await cancelRemoteJob(metadata.previewJobId);
-          if (job) renderRemotePreviewState(job);
+          const jobs = await Promise.all(previews.map((preview) => cancelRemoteJob(preview.id)));
+          jobs.forEach((job, index) => { if (job) latest.set(previews[index].id, job); });
+          render();
         } catch (error) {
           showToast(error.message, 'error');
         } finally {
@@ -1394,12 +1425,18 @@
         }
       });
     }
-    try {
-      const job = await pollJob(metadata.previewJobId, renderRemotePreviewState);
-      renderRemotePreviewState(job);
-    } catch (error) {
-      renderRemotePreviewState({ state: 'error', message: error.message });
-    }
+    await Promise.all(previews.map(async (preview) => {
+      try {
+        const job = await pollJob(preview.id, (update) => {
+          latest.set(preview.id, update);
+          render();
+        });
+        latest.set(preview.id, job);
+      } catch (error) {
+        latest.set(preview.id, { state: 'error', message: error.message });
+      }
+      render();
+    }));
   }
 
   function acceptedLocalFile(file) {
@@ -1685,6 +1722,13 @@
       sourceId: remoteSourceID,
       previewJobId: remoteJobID,
       previewArtifactId: workspace.dataset.remoteArtifactId || '',
+      audioPreviewJobId: workspace.dataset.remoteAudioJobId || '',
+      audioPreviewArtifactId: workspace.dataset.remoteAudioArtifactId || '',
+      previewHasAudio: workspace.dataset.remotePreviewHasAudio === 'true',
+      previewContainer: workspace.dataset.remotePreviewContainer || 'mp4',
+      previewVideoCodec: workspace.dataset.remotePreviewVideoCodec || '',
+      audioPreviewContainer: workspace.dataset.remoteAudioPreviewContainer || 'm4a',
+      audioPreviewCodec: workspace.dataset.remoteAudioPreviewCodec || '',
       title: workspace.dataset.remoteTitle || 'Medio remoto',
       durationSeconds: Number(workspace.dataset.remoteDurationSeconds) || 0,
       expiresAt: workspace.dataset.remoteExpiresAt || '',
@@ -2066,12 +2110,21 @@
       const title = $('#remotePreviewTitle');
       const message = $('#remotePreviewMessage');
       const cancel = $('#cancelRemotePreviewBtn');
+      const previewJobIDs = [remoteJobID];
+      const needsClientMux = !isAudio && !remoteSource.previewHasAudio;
+      if (remoteSource.audioPreviewJobId && remoteSource.audioPreviewJobId !== remoteJobID) {
+        previewJobIDs.push(remoteSource.audioPreviewJobId);
+      }
+      const transferController = new AbortController();
+      let previewProcessor = null;
       if (cancel && !cancel.dataset.wired) {
         cancel.dataset.wired = 'true';
         cancel.addEventListener('click', async () => {
           cancel.disabled = true;
+          transferController.abort();
+          previewProcessor?.cancel?.();
           try {
-            await cancelRemoteJob(remoteJobID);
+            await Promise.all(previewJobIDs.filter(Boolean).map(cancelRemoteJob));
           } catch (error) {
             showToast(error.message, 'error');
             cancel.disabled = false;
@@ -2079,15 +2132,70 @@
         });
       }
       try {
-        const job = await pollJob(remoteJobID, (progressJob) => {
+        if (!remoteJobID) throw new Error('La sesión no contiene un trabajo de previsualización válido.');
+        if (needsClientMux && !remoteSource.audioPreviewJobId) {
+          throw new Error('La sesión no contiene la pista de audio necesaria para preparar el vídeo.');
+        }
+        const updateProgress = (progressJob, label = 'Previsualización') => {
           const percent = Math.round(clamp(Number(progressJob.percent) || 0, 0, 100));
-          if (title) title.textContent = `Preparando previsualización ligera… ${percent} %`;
+          if (title) title.textContent = `${label}… ${percent} %`;
           if (message) message.textContent = progressJob.message || 'La descarga continúa en segundo plano.';
-        });
-        const artifactURL = job.artifacts?.[0]?.url || job.mediaUrl;
-        if (!artifactURL) throw new Error('El backend no devolvió el artefacto de previsualización.');
-        workspace.dataset.mediaUrl = artifactURL;
-        player.src = artifactURL;
+        };
+        const videoJobPromise = pollJob(remoteJobID, (job) => updateProgress(job, isAudio ? 'Preparando audio' : 'Preparando vídeo'));
+        const audioJobPromise = needsClientMux
+          ? pollJob(remoteSource.audioPreviewJobId, (job) => updateProgress(job, 'Preparando audio'))
+          : null;
+        const [job, audioJob] = await Promise.all([videoJobPromise, audioJobPromise]);
+
+        if (needsClientMux) {
+          const videoArtifact = job.artifacts?.[0];
+          const audioArtifact = audioJob?.artifacts?.[0];
+          if (!videoArtifact?.url || !audioArtifact?.url) {
+            throw new Error('El backend no devolvió las pistas separadas de previsualización.');
+          }
+          if (title) title.textContent = 'Transfiriendo vídeo y audio…';
+          const progress = new Map([[videoArtifact.id, 0], [audioArtifact.id, 0]]);
+          const expected = (Number(videoArtifact.sizeBytes) || 0) + (Number(audioArtifact.sizeBytes) || 0);
+          const reportTransfer = (artifact, loaded) => {
+            progress.set(artifact.id, loaded);
+            const transferred = Array.from(progress.values()).reduce((sum, value) => sum + value, 0);
+            const percent = expected > 0 ? clamp(transferred / expected * 100, 0, 100) : 0;
+            if (message) message.textContent = `Transfiriendo pistas al navegador… ${Math.round(percent)} %`;
+          };
+          const [videoFile, audioFile] = await Promise.all([
+            fetchRemoteArtifact(videoArtifact, transferController.signal, (loaded) => reportTransfer(videoArtifact, loaded)),
+            fetchRemoteArtifact(audioArtifact, transferController.signal, (loaded) => reportTransfer(audioArtifact, loaded)),
+          ]);
+          if (title) title.textContent = 'Uniendo vídeo y audio en este navegador…';
+          if (message) message.textContent = 'La unión conserva los códecs originales y no recodifica el contenido.';
+          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js'));
+          state.clientMediaProcessor = previewProcessor;
+          const result = await previewProcessor.process({
+            input: videoFile,
+            audioInput: audioFile,
+            operation: 'fast-cut',
+            mode: 'single',
+            requestedFormat: remoteSource.previewContainer,
+            duration: remoteSource.durationSeconds,
+            start: 0,
+            end: remoteSource.durationSeconds,
+            inputVideoCodec: videoArtifact.videoCodec || remoteSource.previewVideoCodec || 'none',
+            inputAudioCodec: audioArtifact.audioCodec || remoteSource.audioPreviewCodec || 'none',
+            inputContainer: videoArtifact.container || remoteSource.previewContainer,
+            onStatus: ({ message: statusMessage }) => {
+              if (statusMessage && message) message.textContent = statusMessage;
+            },
+          });
+          if (state.remotePreviewObjectURL) URL.revokeObjectURL(state.remotePreviewObjectURL);
+          state.remotePreviewObjectURL = URL.createObjectURL(result.blob);
+          workspace.dataset.mediaUrl = state.remotePreviewObjectURL;
+          player.src = state.remotePreviewObjectURL;
+        } else {
+          const artifactURL = job.artifacts?.[0]?.url || job.mediaUrl;
+          if (!artifactURL) throw new Error('El backend no devolvió el artefacto de previsualización.');
+          workspace.dataset.mediaUrl = artifactURL;
+          player.src = artifactURL;
+        }
         player.load();
         $('#transportControls')?.classList.remove('is-disabled');
         $('#cutControls')?.classList.remove('is-disabled');

@@ -238,10 +238,15 @@ func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 		}
 		remoteSource = &source
 		isAudio = r.URL.Query().Get("media_type") == "audio" || source.MediaType == "audio"
-		if job, ok := s.jobs.get(source.PreviewJobID); ok {
+		previewType := "video"
+		if isAudio {
+			previewType = "audio"
+		}
+		preview, previewJobID, previewArtifactID := source.previewFor(previewType)
+		if job, ok := s.jobs.get(previewJobID); ok {
 			remoteJob = job
 		}
-		if artifact, err := s.remote.loadArtifact(source.PreviewArtifactID); err == nil && artifact.State == "ready" {
+		if artifact, err := s.remote.loadArtifact(previewArtifactID); err == nil && artifact.State == "ready" && (isAudio || preview.AudioCodec != "") {
 			mediaURL = artifact.contentURL()
 		}
 	} else if validLocalMediaID(mediaRef) {
@@ -406,17 +411,20 @@ type formatsViewData struct {
 }
 
 type mediaMetadataVM struct {
-	SourceID          string
-	Title             string
-	ThumbnailURL      string
-	DurationSeconds   float64
-	MediaType         string
-	SourceName        string
-	Width             int
-	Height            int
-	PreviewJobID      string
-	PreviewArtifactID string
-	ExpiresAt         time.Time
+	SourceID               string
+	Title                  string
+	ThumbnailURL           string
+	DurationSeconds        float64
+	MediaType              string
+	SourceName             string
+	Width                  int
+	Height                 int
+	PreviewJobID           string
+	PreviewArtifactID      string
+	AudioPreviewJobID      string
+	AudioPreviewArtifactID string
+	PreviewHasAudio        bool
+	ExpiresAt              time.Time
 }
 
 // hasFormatWarnings checks if stderr contains warnings about missing formats
@@ -591,6 +599,9 @@ func (s *Server) handleFormats(w http.ResponseWriter, r *http.Request) {
 		metadata.SourceID = source.ID
 		metadata.PreviewJobID = source.PreviewJobID
 		metadata.PreviewArtifactID = source.PreviewArtifactID
+		metadata.AudioPreviewJobID = source.AudioPreviewJobID
+		metadata.AudioPreviewArtifactID = source.AudioPreviewArtifactID
+		metadata.PreviewHasAudio = source.Preview.AudioCodec != ""
 		metadata.ExpiresAt = source.ExpiresAt
 	}
 	data := formatsViewData{Formats: sorted, BestAudioID: bestAudio, BestVideoID: bestVideo, Metadata: metadata, OutputOptions: outputOptions, RejectedFormats: rejectedFormats}

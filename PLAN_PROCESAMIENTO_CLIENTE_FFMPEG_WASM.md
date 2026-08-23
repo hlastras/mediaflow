@@ -55,12 +55,15 @@ formato usan copia de streams; un audio también puede convertirse a MP3,
 M4A/AAC u Opus. **Nuevo** libera la sesión y el resultado.
 
 La Fase 3 conecta las fuentes remotas en modo cliente. Tras analizar una URL el
-backend crea un `sourceId`, persiste la sesión y prepara automáticamente un
-proxy ligero 360p/480p sin recodificación. P2 y P3 consultan el mismo trabajo
-cancelable, por lo que el editor puede abrirse mientras continúa la descarga.
-El resultado se publica como artefacto opaco con `HEAD`/`Range`, nunca mediante
-su ruta física ni una URL arbitraria. Las sesiones sobreviven a reinicios,
-caducan por TTL y comparten una cuota de staging con recolección periódica.
+backend crea un `sourceId`, persiste la sesión y prepara en paralelo un proxy
+ligero de vídeo y una pista de audio independiente, ambos sin recodificación.
+La onda consume solo el audio. Cuando no existe un formato progresivo con ambas
+pistas, el navegador une el vídeo y el audio mediante FFmpeg WASM antes de abrir
+la vista de vídeo; el servidor no ejecuta ese mux. Los resultados se publican
+como artefactos opacos con `HEAD`/`Range` y caché privada hasta su caducidad,
+nunca mediante rutas físicas ni URLs arbitrarias. Las sesiones sobreviven a
+reinicios, caducan por TTL y comparten una cuota de staging con recolección
+periódica.
 
 La Fase 4 ya materializa la calidad final al confirmar una exportación remota.
 El backend descarga sin recodificar una pista combinada o pistas separadas y el

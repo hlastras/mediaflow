@@ -133,6 +133,9 @@
   data-height="{{ .Metadata.Height }}"
   data-preview-job-id="{{ .Metadata.PreviewJobID }}"
   data-preview-artifact-id="{{ .Metadata.PreviewArtifactID }}"
+  data-audio-preview-job-id="{{ .Metadata.AudioPreviewJobID }}"
+  data-audio-preview-artifact-id="{{ .Metadata.AudioPreviewArtifactID }}"
+  data-preview-has-audio="{{ .Metadata.PreviewHasAudio }}"
   data-expires-at="{{ .Metadata.ExpiresAt.Format "2006-01-02T15:04:05Z07:00" }}"
   data-rejected-formats="{{ .RejectedFormats }}"><td colspan="13"></td></tr>
 {{ range .OutputOptions }}

@@ -36,15 +36,18 @@ func TestBuildRemotePreviewPlanUsesLightweightCompatibleTracks(t *testing.T) {
 		{ID: "140-es", Kind: "audio", Ext: "m4a", ACodec: "mp4a.40.2", ABR: "128k", Language: "es", Original: true},
 	}
 
-	plan, err := buildRemotePreviewPlan(items, "video", 180)
+	plan, audioPlan, err := buildRemotePreviewPlans(items, "video", 180)
 	if err != nil {
-		t.Fatalf("buildRemotePreviewPlan() error = %v", err)
+		t.Fatalf("buildRemotePreviewPlans() error = %v", err)
 	}
-	if plan.VideoID != "134" || plan.AudioID != "140-es" || !plan.NeedsMerge {
+	if plan.FormatID != "134" || plan.AudioCodec != "" || plan.NeedsMerge {
 		t.Fatalf("unexpected preview plan: %#v", plan)
 	}
-	if plan.Container != "mp4" || plan.VideoCodec != "h264" || plan.AudioCodec != "aac" {
+	if plan.Container != "mp4" || plan.VideoCodec != "h264" {
 		t.Fatalf("unexpected compatibility metadata: %#v", plan)
+	}
+	if audioPlan == nil || audioPlan.FormatID != "140-es" || audioPlan.Container != "m4a" || audioPlan.AudioCodec != "aac" {
+		t.Fatalf("unexpected audio preview plan: %#v", audioPlan)
 	}
 }
 
@@ -55,12 +58,15 @@ func TestBuildRemotePreviewPlanPrefersProgressiveCombinedMedia(t *testing.T) {
 		{ID: "140", Kind: "audio", Ext: "m4a", ACodec: "mp4a.40.2"},
 	}
 
-	plan, err := buildRemotePreviewPlan(items, "video", 30)
+	plan, audioPlan, err := buildRemotePreviewPlans(items, "video", 30)
 	if err != nil {
 		t.Fatalf("buildRemotePreviewPlan() error = %v", err)
 	}
 	if plan.FormatID != "18" || plan.NeedsMerge || plan.VideoID != "" || plan.AudioID != "" {
 		t.Fatalf("unexpected progressive preview plan: %#v", plan)
+	}
+	if audioPlan == nil || audioPlan.FormatID != "140" {
+		t.Fatalf("unexpected separate audio plan: %#v", audioPlan)
 	}
 }
 
@@ -208,6 +214,9 @@ func TestRemoteArtifactSupportsHeadAndByteRanges(t *testing.T) {
 	if got := response.Header().Get("Content-Range"); got != "bytes 2-5/10" {
 		t.Fatalf("Content-Range = %q", got)
 	}
+	if got := response.Header().Get("Cache-Control"); !strings.HasPrefix(got, "private, max-age=") || !strings.Contains(got, "immutable") {
+		t.Fatalf("Cache-Control = %q", got)
+	}
 
 	head := httptest.NewRecorder()
 	server.handleRemoteArtifact(head, httptest.NewRequest(http.MethodHead, "/api/artifacts/"+artifact.ID+"/content", nil))
@@ -284,7 +293,10 @@ func TestRemotePreviewCompletesWithOpaqueArtifact(t *testing.T) {
 		_, _ = io.WriteString(stdout, `download:{"event":"download","status":"downloading","percent":"50%","downloaded":"1MiB","total":"2MiB","speed":"1MiB/s","eta":"1"}`+"\n")
 		return os.WriteFile(output, []byte("preview"), 0o600)
 	}
-	items := []formatVM{{ID: "18", Kind: "av", Ext: "mp4", Resolution: "640x360", VCodec: "h264", ACodec: "aac", TBR: "500k"}}
+	items := []formatVM{
+		{ID: "18", Kind: "av", Ext: "mp4", Resolution: "640x360", VCodec: "h264", ACodec: "aac", TBR: "500k"},
+		{ID: "140", Kind: "audio", Ext: "m4a", ACodec: "aac", ABR: "128k", Original: true},
+	}
 	source, err := server.createRemoteSource("https://example.test/watch/1", mediaMetadataVM{Title: "Finalización", MediaType: "video", DurationSeconds: 30}, items, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -295,6 +307,91 @@ func TestRemotePreviewCompletesWithOpaqueArtifact(t *testing.T) {
 	}
 	if strings.Contains(job.MediaURL, "example.test") {
 		t.Fatalf("job leaked the source URL: %#v", job)
+	}
+	audioJob := waitForRemoteJobState(t, server.jobs, source.AudioPreviewJobID, "done")
+	if len(audioJob.Artifacts) != 1 || audioJob.Artifacts[0].ID != source.AudioPreviewArtifactID || audioJob.Artifacts[0].Role != "preview_audio" {
+		t.Fatalf("unexpected audio artifact descriptor: %#v", audioJob.Artifacts)
+	}
+
+	body, _ := json.Marshal(map[string]string{"purpose": "preview", "mediaType": "audio"})
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/sources/"+source.ID+"/materializations", strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	server.handleRemoteSource(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("audio preview response = %d %q", response.Code, response.Body.String())
+	}
+	var selected jobStatus
+	if err := json.Unmarshal(response.Body.Bytes(), &selected); err != nil || selected.ID != source.AudioPreviewJobID {
+		t.Fatalf("selected audio preview = %#v, %v", selected, err)
+	}
+}
+
+func TestRemoteVideoAndAudioPreviewsDownloadIndependently(t *testing.T) {
+	config := remoteTestConfig(t)
+	store, err := newRemoteSourceStore(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	server := &Server{jobs: newJobStore(), remote: store, remoteSlots: make(chan struct{}, 2)}
+	server.remoteRunner = func(_ context.Context, args []string, _, _ io.Writer) error {
+		selector := ""
+		output := ""
+		for index := range args {
+			switch args[index] {
+			case "-f":
+				if index+1 < len(args) {
+					selector = args[index+1]
+				}
+			case "-o":
+				if index+1 < len(args) {
+					output = args[index+1]
+				}
+			}
+		}
+		started <- selector
+		<-release
+		return os.WriteFile(output, []byte(selector), 0o600)
+	}
+	items := []formatVM{
+		{ID: "134", Kind: "video", Ext: "mp4", Resolution: "640x360", VCodec: "h264", TBR: "400k"},
+		{ID: "140", Kind: "audio", Ext: "m4a", ACodec: "aac", ABR: "128k", Original: true},
+	}
+	source, err := server.createRemoteSource("https://example.test/watch/1", mediaMetadataVM{Title: "Pistas", MediaType: "video", DurationSeconds: 30}, items, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectors := map[string]bool{}
+	for range 2 {
+		select {
+		case selector := <-started:
+			selectors[selector] = true
+		case <-time.After(time.Second):
+			t.Fatal("las dos previsualizaciones no comenzaron en paralelo")
+		}
+	}
+	if !selectors["134"] || !selectors["140"] || len(selectors) != 2 {
+		t.Fatalf("selectores de previsualización = %#v", selectors)
+	}
+	close(release)
+	waitForRemoteJobState(t, server.jobs, source.PreviewJobID, "done")
+	waitForRemoteJobState(t, server.jobs, source.AudioPreviewJobID, "done")
+	videoArtifact, err := store.loadArtifact(source.PreviewArtifactID)
+	if err != nil || videoArtifact.Role != "preview_video" {
+		t.Fatalf("artefacto de vídeo = %#v, %v", videoArtifact, err)
+	}
+	audioArtifact, err := store.loadArtifact(source.AudioPreviewArtifactID)
+	if err != nil || audioArtifact.Role != "preview_audio" {
+		t.Fatalf("artefacto de audio = %#v, %v", audioArtifact, err)
 	}
 }
 
@@ -339,6 +436,7 @@ func TestRemoteExportMaterializationDownloadsTracksWithoutMergingAndIsIdempotent
 		t.Fatal(err)
 	}
 	waitForRemoteJobState(t, server.jobs, source.PreviewJobID, "done")
+	waitForRemoteJobState(t, server.jobs, source.AudioPreviewJobID, "done")
 	var optionID string
 	for _, option := range source.ExportOptions {
 		if option.Kind == "video" && len(option.Tracks) == 2 {
@@ -370,7 +468,7 @@ func TestRemoteExportMaterializationDownloadsTracksWithoutMergingAndIsIdempotent
 	mu.Lock()
 	gotSelectors := append([]string(nil), selectors...)
 	mu.Unlock()
-	if len(gotSelectors) != 3 || gotSelectors[0] != "18" || gotSelectors[1] != "137" || gotSelectors[2] != "140" {
+	if len(gotSelectors) != 4 || countString(gotSelectors, "18") != 1 || countString(gotSelectors, "137") != 1 || countString(gotSelectors, "140") != 2 {
 		t.Fatalf("yt-dlp selectors = %#v", gotSelectors)
 	}
 
@@ -390,9 +488,19 @@ func TestRemoteExportMaterializationDownloadsTracksWithoutMergingAndIsIdempotent
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(selectors) != 3 {
+	if len(selectors) != 4 {
 		t.Fatalf("idempotent request started extra downloads: %#v", selectors)
 	}
+}
+
+func countString(values []string, target string) int {
+	count := 0
+	for _, value := range values {
+		if value == target {
+			count++
+		}
+	}
+	return count
 }
 
 func waitForRemoteJobState(t *testing.T, jobs *jobStore, jobID, state string) *jobStatus {

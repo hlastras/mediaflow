@@ -15,32 +15,38 @@ import (
 )
 
 type remoteSourceDescriptor struct {
-	SourceID          string                         `json:"sourceId"`
-	Title             string                         `json:"title"`
-	DurationSeconds   float64                        `json:"durationSeconds"`
-	MediaType         string                         `json:"mediaType"`
-	SourceName        string                         `json:"sourceName"`
-	Width             int                            `json:"width,omitempty"`
-	Height            int                            `json:"height,omitempty"`
-	PreviewJobID      string                         `json:"previewJobId"`
-	PreviewArtifactID string                         `json:"previewArtifactId"`
-	Outputs           []remoteExportOptionDescriptor `json:"outputs"`
-	ExpiresAt         time.Time                      `json:"expiresAt"`
+	SourceID               string                         `json:"sourceId"`
+	Title                  string                         `json:"title"`
+	DurationSeconds        float64                        `json:"durationSeconds"`
+	MediaType              string                         `json:"mediaType"`
+	SourceName             string                         `json:"sourceName"`
+	Width                  int                            `json:"width,omitempty"`
+	Height                 int                            `json:"height,omitempty"`
+	PreviewJobID           string                         `json:"previewJobId"`
+	PreviewArtifactID      string                         `json:"previewArtifactId"`
+	AudioPreviewJobID      string                         `json:"audioPreviewJobId,omitempty"`
+	AudioPreviewArtifactID string                         `json:"audioPreviewArtifactId,omitempty"`
+	PreviewHasAudio        bool                           `json:"previewHasAudio"`
+	Outputs                []remoteExportOptionDescriptor `json:"outputs"`
+	ExpiresAt              time.Time                      `json:"expiresAt"`
 }
 
 func newRemoteSourceDescriptor(source remoteSourceManifest) remoteSourceDescriptor {
 	return remoteSourceDescriptor{
-		SourceID:          source.ID,
-		Title:             source.Title,
-		DurationSeconds:   source.DurationSeconds,
-		MediaType:         source.MediaType,
-		SourceName:        source.SourceName,
-		Width:             source.Width,
-		Height:            source.Height,
-		PreviewJobID:      source.PreviewJobID,
-		PreviewArtifactID: source.PreviewArtifactID,
-		Outputs:           source.exportDescriptors(),
-		ExpiresAt:         source.ExpiresAt,
+		SourceID:               source.ID,
+		Title:                  source.Title,
+		DurationSeconds:        source.DurationSeconds,
+		MediaType:              source.MediaType,
+		SourceName:             source.SourceName,
+		Width:                  source.Width,
+		Height:                 source.Height,
+		PreviewJobID:           source.PreviewJobID,
+		PreviewArtifactID:      source.PreviewArtifactID,
+		AudioPreviewJobID:      source.AudioPreviewJobID,
+		AudioPreviewArtifactID: source.AudioPreviewArtifactID,
+		PreviewHasAudio:        source.Preview.AudioCodec != "",
+		Outputs:                source.exportDescriptors(),
+		ExpiresAt:              source.ExpiresAt,
 	}
 }
 
@@ -48,11 +54,15 @@ func (s *Server) createRemoteSource(rawURL string, metadata mediaMetadataVM, ite
 	if s.remote == nil || s.remoteRunner == nil {
 		return remoteSourceManifest{}, errors.New("el staging remoto no está disponible")
 	}
-	preview, err := buildRemotePreviewPlan(items, metadata.MediaType, metadata.DurationSeconds)
+	preview, audioPreview, err := buildRemotePreviewPlans(items, metadata.MediaType, metadata.DurationSeconds)
 	if err != nil {
 		return remoteSourceManifest{}, err
 	}
-	if err := s.remote.ensureCapacity(preview.EstimatedSize); err != nil {
+	reserves := []int64{preview.EstimatedSize}
+	if audioPreview != nil {
+		reserves = append(reserves, audioPreview.EstimatedSize)
+	}
+	if err := s.remote.ensureCapacityForArtifacts(reserves...); err != nil {
 		return remoteSourceManifest{}, err
 	}
 	exportOptions, err := buildRemoteExportOptions(items, outputs, metadata.DurationSeconds)
@@ -65,7 +75,6 @@ func (s *Server) createRemoteSource(rawURL string, metadata mediaMetadataVM, ite
 	sourceID := newOpaqueID("src_")
 	jobID := newOpaqueID("job_")
 	artifactID := newOpaqueID("artifact_")
-	fileName := artifactID + "." + safePreviewContainer(preview.Container, "bin")
 	optionIDs := make([]string, 0, len(outputs))
 	for _, output := range outputs {
 		if output.OptionID != "" {
@@ -91,50 +100,80 @@ func (s *Server) createRemoteSource(rawURL string, metadata mediaMetadataVM, ite
 		UpdatedAt:         now,
 		ExpiresAt:         expiresAt,
 	}
+	previews := []pendingRemotePreview{newPendingRemotePreview(sourceID, jobID, artifactID, preview, now, expiresAt)}
+	if audioPreview != nil {
+		audioJobID := newOpaqueID("job_")
+		audioArtifactID := newOpaqueID("artifact_")
+		source.AudioPreviewJobID = audioJobID
+		source.AudioPreviewArtifactID = audioArtifactID
+		source.AudioPreview = *audioPreview
+		previews = append(previews, newPendingRemotePreview(sourceID, audioJobID, audioArtifactID, *audioPreview, now, expiresAt))
+	}
+	if err := s.remote.saveSource(source); err != nil {
+		return remoteSourceManifest{}, err
+	}
+	for _, pending := range previews {
+		if err := s.remote.saveArtifact(pending.artifact); err != nil {
+			_ = s.remote.deleteSource(sourceID)
+			return remoteSourceManifest{}, err
+		}
+		if err := s.remote.saveJob(pending.job); err != nil {
+			_ = s.remote.deleteSource(sourceID)
+			return remoteSourceManifest{}, err
+		}
+	}
+	for _, pending := range previews {
+		job := pending.job
+		s.jobs.set(&job)
+		s.startRemotePreview(source, pending.plan, pending.artifact, pending.job.ID)
+	}
+	return source, nil
+}
+
+type pendingRemotePreview struct {
+	plan     remotePreviewPlan
+	artifact remoteArtifactManifest
+	job      jobStatus
+}
+
+func newPendingRemotePreview(sourceID, jobID, artifactID string, plan remotePreviewPlan, now, expiresAt time.Time) pendingRemotePreview {
 	artifact := remoteArtifactManifest{
 		Version:    remoteManifestVersion,
 		ID:         artifactID,
 		SourceID:   sourceID,
 		JobID:      jobID,
-		Role:       "preview",
+		Role:       previewArtifactRole(plan),
 		State:      "preparing",
-		FileName:   fileName,
-		MIMEType:   preview.MIMEType,
-		Container:  preview.Container,
-		VideoCodec: preview.VideoCodec,
-		AudioCodec: preview.AudioCodec,
+		FileName:   artifactID + "." + safePreviewContainer(plan.Container, "bin"),
+		MIMEType:   plan.MIMEType,
+		Container:  plan.Container,
+		VideoCodec: plan.VideoCodec,
+		AudioCodec: plan.AudioCodec,
 		CreatedAt:  now,
 		UpdatedAt:  now,
 		ExpiresAt:  expiresAt,
 	}
-	job := jobStatus{
-		ID:         jobID,
-		Operation:  "preview_download",
-		SourceID:   sourceID,
-		ArtifactID: artifactID,
-		State:      "pending",
-		Percent:    0,
-		Message:    "En cola para preparar una previsualización ligera…",
-		MediaURL:   artifact.contentURL(),
-		CreatedAt:  now,
-		UpdatedAt:  now,
-		ExpiresAt:  expiresAt,
+	label := "previsualización de vídeo"
+	if artifact.Role == "preview_audio" {
+		label = "previsualización de audio"
 	}
-	if err := s.remote.saveSource(source); err != nil {
-		return remoteSourceManifest{}, err
+	return pendingRemotePreview{
+		plan:     plan,
+		artifact: artifact,
+		job: jobStatus{
+			ID:         jobID,
+			Operation:  "preview_download",
+			SourceID:   sourceID,
+			ArtifactID: artifactID,
+			State:      "pending",
+			Percent:    0,
+			Message:    "En cola para preparar la " + label + "…",
+			MediaURL:   artifact.contentURL(),
+			CreatedAt:  now,
+			UpdatedAt:  now,
+			ExpiresAt:  expiresAt,
+		},
 	}
-	if err := s.remote.saveArtifact(artifact); err != nil {
-		_ = os.Remove(s.remote.sourcePath(sourceID))
-		return remoteSourceManifest{}, err
-	}
-	if err := s.remote.saveJob(job); err != nil {
-		_ = os.Remove(s.remote.sourcePath(sourceID))
-		_ = os.Remove(s.remote.artifactManifestPath(artifactID))
-		return remoteSourceManifest{}, err
-	}
-	s.jobs.set(&job)
-	s.startRemotePreview(source, artifact)
-	return source, nil
 }
 
 func (s *Server) updateRemoteJob(jobID string, mutate func(*jobStatus)) *jobStatus {
@@ -164,11 +203,11 @@ func (s *Server) touchRemoteSource(sourceID string) {
 	}
 }
 
-func (s *Server) startRemotePreview(source remoteSourceManifest, artifact remoteArtifactManifest) {
-	s.remote.markBusy(source.PreviewJobID, true)
+func (s *Server) startRemotePreview(source remoteSourceManifest, preview remotePreviewPlan, artifact remoteArtifactManifest, jobID string) {
+	s.remote.markBusy(jobID, true)
 	go func() {
 		defer func() {
-			s.remote.markBusy(source.PreviewJobID, false)
+			s.remote.markBusy(jobID, false)
 			if persisted, err := s.remote.loadSource(source.ID); err != nil || !persisted.ExpiresAt.After(time.Now()) {
 				if !s.remote.sourceBusy(source.ID) {
 					_ = s.remote.deleteSource(source.ID)
@@ -180,37 +219,41 @@ func (s *Server) startRemotePreview(source remoteSourceManifest, artifact remote
 			timeout = s.remote.ttl
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		if !s.jobs.registerCancel(source.PreviewJobID, cancel) {
+		if !s.jobs.registerCancel(jobID, cancel) {
 			return
 		}
 		defer cancel()
-		defer s.jobs.clearCancel(source.PreviewJobID)
+		defer s.jobs.clearCancel(jobID)
 		select {
 		case s.remoteSlots <- struct{}{}:
 			defer func() { <-s.remoteSlots }()
 		case <-ctx.Done():
-			s.finishRemotePreviewFailure(source, artifact, ctx.Err())
+			s.finishRemotePreviewFailure(source, artifact, jobID, ctx.Err())
 			return
 		}
-		if current, ok := s.jobs.get(source.PreviewJobID); !ok || current.State == "cancelled" {
-			s.finishRemotePreviewFailure(source, artifact, context.Canceled)
+		if current, ok := s.jobs.get(jobID); !ok || current.State == "cancelled" {
+			s.finishRemotePreviewFailure(source, artifact, jobID, context.Canceled)
 			return
 		}
 
-		s.updateRemoteJob(source.PreviewJobID, func(job *jobStatus) {
+		s.updateRemoteJob(jobID, func(job *jobStatus) {
 			job.State = "running"
-			job.Message = "Descargando una previsualización ligera…"
+			if artifact.Role == "preview_audio" {
+				job.Message = "Descargando el audio para la onda…"
+			} else {
+				job.Message = "Descargando una previsualización ligera de vídeo…"
+			}
 		})
 		outputPath := s.remote.artifactFilePath(artifact)
-		args := remoteDownloadArgs(source, outputPath, s.remote.maxArtifactSize)
-		log.Printf("remote preview start source=%s job=%s artifact=%s selector=%q", source.ID, source.PreviewJobID, artifact.ID, source.Preview.selector())
+		args := remoteDownloadArgs(source.SourceURL, preview, outputPath, s.remote.maxArtifactSize)
+		log.Printf("remote preview start source=%s job=%s artifact=%s role=%s selector=%q", source.ID, jobID, artifact.ID, artifact.Role, preview.selector())
 
 		progressReader, progressWriter := io.Pipe()
 		progressDone := make(chan struct{})
 		go func() {
 			defer close(progressDone)
 			scanRemoteProgress(progressReader, func(percent float64, message string) {
-				s.updateRemoteJob(source.PreviewJobID, func(job *jobStatus) {
+				s.updateRemoteJob(jobID, func(job *jobStatus) {
 					if job.State == "cancelled" {
 						return
 					}
@@ -228,25 +271,25 @@ func (s *Server) startRemotePreview(source remoteSourceManifest, artifact remote
 		_ = progressWriter.Close()
 		<-progressDone
 		if runErr != nil {
-			s.finishRemotePreviewFailure(source, artifact, runErr)
+			s.finishRemotePreviewFailure(source, artifact, jobID, runErr)
 			return
 		}
-		if current, ok := s.jobs.get(source.PreviewJobID); !ok || current.State == "cancelled" {
-			s.finishRemotePreviewFailure(source, artifact, context.Canceled)
+		if current, ok := s.jobs.get(jobID); !ok || current.State == "cancelled" {
+			s.finishRemotePreviewFailure(source, artifact, jobID, context.Canceled)
 			return
 		}
 
 		info, err := os.Stat(outputPath)
 		if err != nil || !info.Mode().IsRegular() {
-			s.finishRemotePreviewFailure(source, artifact, errors.New("yt-dlp no produjo el artefacto esperado"))
+			s.finishRemotePreviewFailure(source, artifact, jobID, errors.New("yt-dlp no produjo el artefacto esperado"))
 			return
 		}
 		if info.Size() > s.remote.maxArtifactSize {
-			s.finishRemotePreviewFailure(source, artifact, fmt.Errorf("la previsualización supera el límite de %s", humanBytes(s.remote.maxArtifactSize)))
+			s.finishRemotePreviewFailure(source, artifact, jobID, fmt.Errorf("la previsualización supera el límite de %s", humanBytes(s.remote.maxArtifactSize)))
 			return
 		}
 		if err := s.remote.ensureCapacity(0); err != nil {
-			s.finishRemotePreviewFailure(source, artifact, err)
+			s.finishRemotePreviewFailure(source, artifact, jobID, err)
 			return
 		}
 
@@ -255,28 +298,32 @@ func (s *Server) startRemotePreview(source remoteSourceManifest, artifact remote
 		artifact.UpdatedAt = time.Now().UTC()
 		artifact.Error = ""
 		if err := s.remote.saveArtifact(artifact); err != nil {
-			s.finishRemotePreviewFailure(source, artifact, err)
+			s.finishRemotePreviewFailure(source, artifact, jobID, err)
 			return
 		}
 		descriptor := newRemoteArtifactDescriptor(artifact)
-		s.updateRemoteJob(source.PreviewJobID, func(job *jobStatus) {
+		s.updateRemoteJob(jobID, func(job *jobStatus) {
 			if job.State == "cancelled" {
 				return
 			}
 			job.State = "done"
 			job.Percent = 100
-			job.Message = "Previsualización lista"
+			if artifact.Role == "preview_audio" {
+				job.Message = "Audio para la onda listo"
+			} else {
+				job.Message = "Previsualización de vídeo lista"
+			}
 			job.FileName = artifact.FileName
 			job.MediaURL = artifact.contentURL()
 			job.Artifacts = []remoteArtifactDescriptor{descriptor}
 		})
 		s.touchRemoteSource(source.ID)
-		log.Printf("remote preview done source=%s job=%s artifact=%s bytes=%d", source.ID, source.PreviewJobID, artifact.ID, info.Size())
+		log.Printf("remote preview done source=%s job=%s artifact=%s role=%s bytes=%d", source.ID, jobID, artifact.ID, artifact.Role, info.Size())
 	}()
 }
 
-func (s *Server) finishRemotePreviewFailure(source remoteSourceManifest, artifact remoteArtifactManifest, cause error) {
-	current, _ := s.jobs.get(source.PreviewJobID)
+func (s *Server) finishRemotePreviewFailure(source remoteSourceManifest, artifact remoteArtifactManifest, jobID string, cause error) {
+	current, _ := s.jobs.get(jobID)
 	cancelled := errors.Is(cause, context.Canceled) || current != nil && current.State == "cancelled"
 	message := "No se pudo preparar la previsualización."
 	state := "error"
@@ -294,14 +341,14 @@ func (s *Server) finishRemotePreviewFailure(source remoteSourceManifest, artifac
 	artifact.SizeBytes = 0
 	artifact.UpdatedAt = time.Now().UTC()
 	_ = s.remote.saveArtifact(artifact)
-	s.updateRemoteJob(source.PreviewJobID, func(job *jobStatus) {
+	s.updateRemoteJob(jobID, func(job *jobStatus) {
 		job.State = state
 		job.Message = message
 		if state == "error" {
 			job.Percent = 0
 		}
 	})
-	log.Printf("remote preview %s source=%s job=%s artifact=%s", state, source.ID, source.PreviewJobID, artifact.ID)
+	log.Printf("remote preview %s source=%s job=%s artifact=%s role=%s", state, source.ID, jobID, artifact.ID, artifact.Role)
 }
 
 func (s *Server) createRemoteExportMaterialization(sourceID, optionID string) (*jobStatus, error) {
@@ -606,10 +653,12 @@ func (s *Server) handleRemoteSource(w http.ResponseWriter, r *http.Request) {
 		}
 		purpose := ""
 		optionID := ""
+		mediaType := ""
 		if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 			var body struct {
-				Purpose  string `json:"purpose"`
-				OptionID string `json:"optionId"`
+				Purpose   string `json:"purpose"`
+				OptionID  string `json:"optionId"`
+				MediaType string `json:"mediaType"`
 			}
 			if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
 				writeAPIError(w, http.StatusBadRequest, "invalid_request", "La solicitud de materialización no es válida.")
@@ -617,14 +666,17 @@ func (s *Server) handleRemoteSource(w http.ResponseWriter, r *http.Request) {
 			}
 			purpose = body.Purpose
 			optionID = body.OptionID
+			mediaType = body.MediaType
 		} else {
 			_ = r.ParseForm()
 			purpose = r.Form.Get("purpose")
 			optionID = r.Form.Get("option_id")
+			mediaType = r.Form.Get("media_type")
 		}
 		switch purpose {
 		case "preview":
-			job, ok := s.jobs.get(source.PreviewJobID)
+			_, previewJobID, _ := source.previewFor(mediaType)
+			job, ok := s.jobs.get(previewJobID)
 			if !ok {
 				http.NotFound(w, r)
 				return
@@ -662,7 +714,7 @@ func (s *Server) handleRemoteSource(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, newRemoteSourceDescriptor(source))
 	case http.MethodDelete:
-		jobIDs := []string{source.PreviewJobID}
+		jobIDs := source.previewJobIDs()
 		for _, ref := range source.ExportJobs {
 			jobIDs = append(jobIDs, ref.JobID)
 		}
@@ -726,7 +778,8 @@ func (s *Server) handleRemoteArtifact(w http.ResponseWriter, r *http.Request) {
 		fileStem = "mediaflow-source-" + artifact.Role
 	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", fileStem+"."+artifact.Container))
-	w.Header().Set("Cache-Control", "private, no-store")
+	maxAge := max(int(time.Until(artifact.ExpiresAt).Seconds()), 0)
+	w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d, immutable", maxAge))
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("ETag", fmt.Sprintf("%q", artifact.ID+"-"+fmt.Sprint(artifact.SizeBytes)))

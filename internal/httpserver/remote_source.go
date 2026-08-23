@@ -103,24 +103,27 @@ func (p remotePreviewPlan) selector() string {
 }
 
 type remoteSourceManifest struct {
-	Version           int                        `json:"version"`
-	ID                string                     `json:"id"`
-	SourceURL         string                     `json:"sourceUrl"`
-	Title             string                     `json:"title"`
-	DurationSeconds   float64                    `json:"durationSeconds"`
-	MediaType         string                     `json:"mediaType"`
-	SourceName        string                     `json:"sourceName"`
-	Width             int                        `json:"width,omitempty"`
-	Height            int                        `json:"height,omitempty"`
-	PreviewJobID      string                     `json:"previewJobId"`
-	PreviewArtifactID string                     `json:"previewArtifactId"`
-	Preview           remotePreviewPlan          `json:"preview"`
-	AllowedOptionIDs  []string                   `json:"allowedOptionIds,omitempty"`
-	ExportOptions     []remoteExportOptionPlan   `json:"exportOptions,omitempty"`
-	ExportJobs        []remoteMaterializationRef `json:"exportJobs,omitempty"`
-	CreatedAt         time.Time                  `json:"createdAt"`
-	UpdatedAt         time.Time                  `json:"updatedAt"`
-	ExpiresAt         time.Time                  `json:"expiresAt"`
+	Version                int                        `json:"version"`
+	ID                     string                     `json:"id"`
+	SourceURL              string                     `json:"sourceUrl"`
+	Title                  string                     `json:"title"`
+	DurationSeconds        float64                    `json:"durationSeconds"`
+	MediaType              string                     `json:"mediaType"`
+	SourceName             string                     `json:"sourceName"`
+	Width                  int                        `json:"width,omitempty"`
+	Height                 int                        `json:"height,omitempty"`
+	PreviewJobID           string                     `json:"previewJobId"`
+	PreviewArtifactID      string                     `json:"previewArtifactId"`
+	Preview                remotePreviewPlan          `json:"preview"`
+	AudioPreviewJobID      string                     `json:"audioPreviewJobId,omitempty"`
+	AudioPreviewArtifactID string                     `json:"audioPreviewArtifactId,omitempty"`
+	AudioPreview           remotePreviewPlan          `json:"audioPreview,omitempty"`
+	AllowedOptionIDs       []string                   `json:"allowedOptionIds,omitempty"`
+	ExportOptions          []remoteExportOptionPlan   `json:"exportOptions,omitempty"`
+	ExportJobs             []remoteMaterializationRef `json:"exportJobs,omitempty"`
+	CreatedAt              time.Time                  `json:"createdAt"`
+	UpdatedAt              time.Time                  `json:"updatedAt"`
+	ExpiresAt              time.Time                  `json:"expiresAt"`
 }
 
 type remoteArtifactManifest struct {
@@ -223,13 +226,21 @@ func (s *remoteSourceStore) loadSource(sourceID string) (remoteSourceManifest, e
 		return remoteSourceManifest{}, err
 	}
 	if source.Version != remoteManifestVersion || source.ID != sourceID || source.SourceURL == "" ||
-		!validOpaqueID(source.PreviewJobID, "job_") || !validOpaqueID(source.PreviewArtifactID, "artifact_") {
+		!validOpaqueID(source.PreviewJobID, "job_") || !validOpaqueID(source.PreviewArtifactID, "artifact_") ||
+		!validOptionalPreview(source.AudioPreviewJobID, source.AudioPreviewArtifactID, source.AudioPreview) {
 		return remoteSourceManifest{}, errors.New("manifiesto de fuente remota inválido")
 	}
 	if !source.ExpiresAt.After(time.Now()) {
 		return remoteSourceManifest{}, os.ErrNotExist
 	}
 	return source, nil
+}
+
+func validOptionalPreview(jobID, artifactID string, plan remotePreviewPlan) bool {
+	if jobID == "" && artifactID == "" && plan.FormatID == "" && plan.VideoID == "" && plan.AudioID == "" {
+		return true
+	}
+	return validOpaqueID(jobID, "job_") && validOpaqueID(artifactID, "artifact_") && plan.selector() != ""
 }
 
 func (s *remoteSourceStore) saveArtifact(artifact remoteArtifactManifest) error {
@@ -351,10 +362,18 @@ func (s *remoteSourceStore) startCollector() {
 }
 
 func (s *remoteSourceStore) ensureCapacity(reserve int64) error {
-	if reserve > s.maxArtifactSize {
-		return fmt.Errorf("el artefacto estimado supera el límite de %s", humanBytes(s.maxArtifactSize))
+	return s.ensureCapacityForArtifacts(reserve)
+}
+
+func (s *remoteSourceStore) ensureCapacityForArtifacts(reserves ...int64) error {
+	total := int64(0)
+	for _, reserve := range reserves {
+		if reserve > s.maxArtifactSize {
+			return fmt.Errorf("el artefacto estimado supera el límite de %s", humanBytes(s.maxArtifactSize))
+		}
+		total += max(reserve, 0)
 	}
-	return s.cleanup(time.Now(), max(reserve, 0))
+	return s.cleanup(time.Now(), total)
 }
 
 func (s *remoteSourceStore) ensureExportCapacity(sourceID string, tracks []remoteExportTrackPlan) error {
@@ -595,35 +614,22 @@ func buildRemotePreviewPlan(items []formatVM, mediaType string, durationSeconds 
 	if video.ID == "" {
 		return remotePreviewPlan{}, errors.New("no hay una pista de vídeo compatible para la previsualización")
 	}
-	audioItems := make([]formatVM, 0)
-	for _, item := range items {
-		if item.Kind == "audio" {
-			audioItems = append(audioItems, item)
-		}
-	}
-	audio, ok := bestAudioForTarget(audioItems, "m4a")
-	if !ok {
-		return remotePreviewPlan{}, errors.New("no hay una pista de audio compatible para la previsualización")
-	}
-	videoSize, _, videoKnown := estimateFormatBytes(video, durationSeconds)
-	audioSize, _, audioKnown := estimateFormatBytes(audio, durationSeconds)
-	estimated := int64(0)
-	if videoKnown && audioKnown {
-		estimated = videoSize + audioSize
-	}
+	videoSize, _, _ := estimateFormatBytes(video, durationSeconds)
+	container := safePreviewContainer(video.Ext, "mp4")
 	return remotePreviewPlan{
-		VideoID:       video.ID,
-		AudioID:       audio.ID,
-		Container:     "mp4",
-		MIMEType:      contentTypeFor("mp4"),
+		FormatID:      video.ID,
+		Container:     container,
+		MIMEType:      contentTypeFor(container),
 		VideoCodec:    normalizeVideoCodec(video.VCodec),
-		AudioCodec:    normalizeAudioCodec(audio.ACodec),
-		EstimatedSize: estimated,
-		NeedsMerge:    true,
+		EstimatedSize: videoSize,
 	}, nil
 }
 
 func buildAudioPreviewPlan(items []formatVM, durationSeconds float64) (remotePreviewPlan, error) {
+	return buildAudioPreviewPlanForTarget(items, durationSeconds, "m4a")
+}
+
+func buildAudioPreviewPlanForTarget(items []formatVM, durationSeconds float64, target string) (remotePreviewPlan, error) {
 	audioItems := make([]formatVM, 0)
 	for _, item := range items {
 		if item.Kind == "audio" || item.Kind == "av" {
@@ -633,7 +639,7 @@ func buildAudioPreviewPlan(items []formatVM, durationSeconds float64) (remotePre
 	if len(audioItems) == 0 {
 		return remotePreviewPlan{}, errors.New("no hay una pista de audio para la previsualización")
 	}
-	audio, ok := bestAudioForTarget(audioItems, "m4a")
+	audio, ok := bestAudioForTarget(audioItems, target)
 	if !ok {
 		audio = audioItems[0]
 	}
@@ -646,6 +652,37 @@ func buildAudioPreviewPlan(items []formatVM, durationSeconds float64) (remotePre
 		AudioCodec:    normalizeAudioCodec(audio.ACodec),
 		EstimatedSize: size,
 	}, nil
+}
+
+func buildRemotePreviewPlans(items []formatVM, mediaType string, durationSeconds float64) (remotePreviewPlan, *remotePreviewPlan, error) {
+	primary, err := buildRemotePreviewPlan(items, mediaType, durationSeconds)
+	if err != nil {
+		return remotePreviewPlan{}, nil, err
+	}
+	if mediaType == "audio" {
+		return primary, nil, nil
+	}
+	audioOnly := make([]formatVM, 0)
+	for _, item := range items {
+		if item.Kind == "audio" {
+			audioOnly = append(audioOnly, item)
+		}
+	}
+	if len(audioOnly) == 0 {
+		if primary.AudioCodec != "" {
+			return primary, nil, nil
+		}
+		return remotePreviewPlan{}, nil, errors.New("no hay una pista de audio compatible para la previsualización")
+	}
+	target := "m4a"
+	if primary.AudioCodec == "" && primary.Container == "webm" {
+		target = "opus"
+	}
+	audio, err := buildAudioPreviewPlanForTarget(audioOnly, durationSeconds, target)
+	if err != nil {
+		return remotePreviewPlan{}, nil, err
+	}
+	return primary, &audio, nil
 }
 
 func buildRemoteExportOptions(items []formatVM, outputs []outputOptionVM, durationSeconds float64) ([]remoteExportOptionPlan, error) {
@@ -749,6 +786,31 @@ func (s remoteSourceManifest) exportDescriptors() []remoteExportOptionDescriptor
 	return result
 }
 
+func (s remoteSourceManifest) previewFor(mediaType string) (remotePreviewPlan, string, string) {
+	if mediaType == "audio" && s.AudioPreviewJobID != "" && s.AudioPreviewArtifactID != "" {
+		return s.AudioPreview, s.AudioPreviewJobID, s.AudioPreviewArtifactID
+	}
+	return s.Preview, s.PreviewJobID, s.PreviewArtifactID
+}
+
+func (s remoteSourceManifest) previewJobIDs() []string {
+	result := []string{s.PreviewJobID}
+	if s.AudioPreviewJobID != "" && s.AudioPreviewJobID != s.PreviewJobID {
+		result = append(result, s.AudioPreviewJobID)
+	}
+	return result
+}
+
+func previewArtifactRole(plan remotePreviewPlan) string {
+	if plan.VideoCodec != "" && plan.AudioCodec != "" {
+		return "preview_media"
+	}
+	if plan.VideoCodec != "" {
+		return "preview_video"
+	}
+	return "preview_audio"
+}
+
 func choosePreviewVideo(items []formatVM, kind string) formatVM {
 	candidates := make([]formatVM, 0)
 	for _, item := range items {
@@ -806,19 +868,19 @@ func runRemoteYtDlp(ctx context.Context, args []string, stdout, stderr io.Writer
 	return command.Run()
 }
 
-func remoteDownloadArgs(source remoteSourceManifest, outputPath string, maxBytes int64) []string {
+func remoteDownloadArgs(sourceURL string, preview remotePreviewPlan, outputPath string, maxBytes int64) []string {
 	args := []string{
 		"--no-config", "--no-playlist", "--newline", "--quiet", "--no-warnings", "--progress",
 		"--progress-delta", "0.5",
 		"--progress-template", `download:{"event":"download","status":"%(progress.status)s","percent":"%(progress._percent_str)s","downloaded":"%(progress._downloaded_bytes_str)s","total":"%(progress._total_bytes_str)s","speed":"%(progress._speed_str)s","eta":"%(progress._eta_str)s"}`,
 		"--progress-template", `postprocess:{"event":"postprocess","action":"%(progress.action)s","status":"%(progress.status)s"}`,
 		"--max-filesize", strconv.FormatInt(maxBytes, 10),
-		"-f", source.Preview.selector(),
+		"-f", preview.selector(),
 	}
-	if source.Preview.NeedsMerge {
-		args = append(args, videoContainerArgs(source.Preview.Container)...)
+	if preview.NeedsMerge {
+		args = append(args, videoContainerArgs(preview.Container)...)
 	}
-	args = append(args, "--force-overwrites", "-o", outputPath, source.SourceURL)
+	args = append(args, "--force-overwrites", "-o", outputPath, sourceURL)
 	return args
 }
 
