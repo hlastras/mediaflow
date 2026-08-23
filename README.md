@@ -42,12 +42,12 @@ local pierde el `File` deliberadamente y obliga a seleccionarlo de nuevo; la
 aplicación no lo persiste en el servidor, IndexedDB ni OPFS.
 
 Para una URL remota, el análisis crea una sesión persistente y comienza a
-descargar en paralelo una previsualización ligera de vídeo y una pista de audio
+descargar en paralelo el vídeo de trabajo seleccionado y una pista de audio
 independiente. **Editar audio** usa exclusivamente esa pista para reproducir y
-dibujar la onda. **Editar vídeo** usa directamente un formato progresivo con
-audio cuando existe; si el origen solo ofrece pistas separadas, el navegador
-las une sin recodificar mediante FFmpeg WASM. El servidor nunca realiza ese mux
-en modo cliente. Los artefactos usan IDs opacos, caché privada hasta su
+dibujar la onda. **Editar vídeo** usa la variante compatible seleccionada hasta
+1080p y, cuando vídeo y audio llegan separados, el navegador los une sin
+recodificar mediante FFmpeg WASM. El servidor nunca realiza ese mux en modo
+cliente. Los artefactos usan IDs opacos, caché privada hasta su
 caducidad y se sirven con `HEAD` y `Range`; pulsar **Nuevo** cancela/descarta la sesión. La exportación
 solicita la calidad final mediante el `sourceId`: el backend descarga las pistas
 sin recodificarlas y el navegador las transfiere, recorta, combina cuando sea

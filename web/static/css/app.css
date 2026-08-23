@@ -194,14 +194,15 @@ svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-
 .drop-overlay svg { width: 62px; height: 62px; }
 
 /* P2 */
-.media-result { width: min(640px, calc(100% - 32px)); margin: 0 auto; padding: 60px 0 96px; }
-.media-card { border: 1px solid var(--border-default); border-radius: 12px; background: var(--bg-surface); padding: 24px; box-shadow: var(--shadow-card); animation: screen-in 280ms cubic-bezier(.2,0,0,1); }
-.media-thumbnail { aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: var(--bg-inset); position: relative; display: grid; place-items: center; }
+.media-result { width: min(920px, calc(100% - 32px)); margin: 0 auto; padding: 38px 0 72px; }
+.media-card { border: 1px solid var(--border-default); border-radius: 12px; background: var(--bg-surface); padding: 22px; box-shadow: var(--shadow-card); animation: screen-in 280ms cubic-bezier(.2,0,0,1); display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: 24px; align-items: start; }
+.media-thumbnail { width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: var(--bg-inset); position: relative; display: grid; place-items: center; }
 .media-thumbnail-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .media-thumbnail.has-thumbnail .thumbnail-wave { display: none; }
 .thumbnail-wave { width: 72%; }
 .duration-chip { position: absolute; right: 10px; bottom: 10px; padding: 3px 7px; border-radius: 5px; background: rgba(0,0,0,.72); color: #fff; font: 500 12px/1.35 "IBM Plex Mono", monospace; }
-.media-card-body h1 { margin: 18px 0 8px; font: 600 19px/1.35 "Space Grotesk", sans-serif; }
+.media-card-body { min-width: 0; }
+.media-card-body h1 { margin: 0 0 8px; font: 600 20px/1.35 "Space Grotesk", sans-serif; }
 .media-meta { display: flex; align-items: center; gap: 10px; color: var(--text-secondary); font-size: 13px; }
 .source-badge { border-radius: 999px; background: var(--accent-subtle); color: var(--accent-text); padding: 3px 9px; font-weight: 600; }
 .backend-note { display: flex; gap: 10px; border-left: 3px solid var(--info); background: color-mix(in srgb, var(--info) 9%, transparent); color: var(--text-secondary); }
@@ -218,7 +219,17 @@ svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-
 .proxy-state.is-running .status-dot { border: 2px solid var(--border-strong); border-top-color: var(--accent); background: transparent; width: 16px; height: 16px; animation: spin 800ms linear infinite; margin-top: 3px; }
 .proxy-state.is-error { color: var(--error); }
 .proxy-state.is-error .status-dot { background: var(--error); }
-.media-quality-options { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border-default); display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.media-advanced { margin-top: 14px; border: 1px solid var(--border-default); border-radius: 9px; background: color-mix(in srgb, var(--bg-inset) 30%, transparent); }
+.media-advanced > summary { min-height: 48px; padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 14px; cursor: pointer; list-style: none; }
+.media-advanced > summary::-webkit-details-marker { display: none; }
+.media-advanced > summary > span { min-width: 0; }
+.media-advanced > summary strong, .media-advanced > summary small { display: block; }
+.media-advanced > summary strong { font-size: 13px; line-height: 1.35; }
+.media-advanced > summary small { margin-top: 2px; color: var(--text-secondary); font-size: 11px; line-height: 1.35; }
+.media-advanced > summary > svg { flex: 0 0 auto; width: 17px; height: 17px; color: var(--text-secondary); transition: transform 160ms ease; }
+.media-advanced[open] > summary > svg { transform: rotate(90deg); }
+.media-advanced[open] > summary { border-bottom: 1px solid var(--border-default); }
+.media-quality-options { padding: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .media-quality-options.is-single { grid-template-columns: 1fr; }
 .media-quality-field { min-width: 0; padding: 13px; border: 1px solid var(--border-default); border-radius: 10px; background: color-mix(in srgb, var(--bg-inset) 42%, transparent); }
 .media-quality-heading { min-height: 37px; display: flex; align-items: flex-start; gap: 9px; }
@@ -232,7 +243,7 @@ svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-
 .media-quality-field select { width: 100%; height: 42px; border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-surface); color: var(--text-primary); padding: 0 32px 0 10px; outline: 0; font: 500 12px/1.3 "IBM Plex Mono", monospace; }
 .media-quality-field select:focus { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .media-download-row { display: flex; margin-top: 14px; }
-.media-download-action { width: 100%; min-height: 50px; padding-inline: 18px; font-size: 14px; }
+.media-download-action { width: 100%; min-height: 46px; padding-inline: 18px; font-size: 14px; }
 .media-download-action svg { width: 18px; height: 18px; }
 .media-card-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 20px; }
 .media-edit-actions { display: grid; grid-template-columns: 1fr 1fr; margin-top: 10px; }
@@ -477,8 +488,8 @@ svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-
   .hero-copy { margin: 18px 0 28px; }
   .hero-copy p { font-size: 14px; }
   .dropzone { min-height: 168px; padding: 18px; }
-  .media-result { padding: 34px 0 72px; }
-  .media-card { padding: 16px; }
+  .media-result { padding: 28px 0 64px; }
+  .media-card { padding: 16px; grid-template-columns: 1fr; gap: 18px; }
   .media-quality-options, .media-edit-actions { grid-template-columns: 1fr; }
   .workspace { padding-bottom: 82px; }
   .workspace-context { height: auto; min-height: 58px; padding: 8px 16px; }

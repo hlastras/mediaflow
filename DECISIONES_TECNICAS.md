@@ -36,7 +36,7 @@ ser necesaria.
 | DT-006 | Vigente | Seleccionar explícitamente procesamiento `client` o `server`, sin fallback silencioso. |
 | DT-007 | Vigente | En modo cliente, los archivos locales no abandonan el navegador. |
 | DT-008 | Vigente | Para fuentes remotas, separar proxy de edición y origen de exportación. |
-| DT-009 | Vigente | Descargar vídeo ligero y audio independiente en paralelo para el área de trabajo. |
+| DT-009 | Vigente | Descargar en paralelo el vídeo de trabajo seleccionado y un audio independiente de máxima calidad. |
 | DT-010 | Vigente | Elegir la mejor calidad compatible y priorizar el audio original frente a doblajes automáticos. |
 | DT-011 | Vigente | Centralizar capacidades de códecs y rechazar AV1 antes de procesar en el núcleo WASM actual. |
 | DT-012 | Vigente | Limitar a tres hilos la codificación de vídeo de producción; usar monohilo para copia y audio. |
@@ -247,13 +247,14 @@ decidir explícitamente privacidad, cuota, recuperación y limpieza.
 
 **Contexto**
 
-Descargar siempre la mayor calidad antes de editar hace que una charla larga
-tarde demasiado y consuma almacenamiento aunque el usuario solo necesite
-elegir diez segundos.
+Descargar una calidad sin límite antes de editar puede hacer que una charla
+larga tarde demasiado, pero usar silenciosamente 360p/480p cuando P2 muestra
+1080p vuelve incoherente la selección y empeora la previsualización.
 
 **Decisión**
 
-- El proxy de edición prioriza inicio rápido y compatibilidad.
+- El medio de edición limita su selección automática a 1080p y prioriza
+  compatibilidad.
 - La calidad final se materializa al confirmar la exportación.
 - Ambos aplican el mismo rango expresado en segundos.
 - El backend descarga y sirve; el navegador corta, combina y convierte en modo
@@ -261,10 +262,10 @@ elegir diez segundos.
 
 **Consecuencia**
 
-No reutilizar el proxy ligero como salida final si el usuario ha elegido otra
-calidad, ni bloquear P3 esperando la descarga final.
+No asumir que el medio de trabajo es la salida final si el usuario elige otra
+calidad al exportar.
 
-### DT-009 — Dos artefactos de preview en paralelo
+### DT-009 — Dos artefactos de trabajo coherentes en paralelo
 
 **Contexto**
 
@@ -274,10 +275,17 @@ mucho más pequeño.
 
 **Decisión**
 
+- P2 muestra de forma compacta la miniatura y los metadatos; pista y calidad
+  quedan plegadas en «Opciones avanzadas» como vía de rescate.
+- La selección automática mostrada y las pistas descargadas en modo cliente
+  comparten exactamente la misma política.
 - Tras analizar una URL se preparan concurrentemente:
-  - `preview_video`: formato progresivo 360p/480p con audio cuando exista, o
-    vídeo ligero sin audio.
-  - `preview_audio`: audio original independiente de buena calidad.
+  - `preview_video`: la mejor variante compatible de hasta 1080p; si no existe
+    ninguna por debajo del límite, la resolución superior más cercana.
+  - `preview_audio`: audio original independiente de máxima calidad,
+    priorizando M4A/AAC y descartando doblajes automáticos.
+- Diferencias de `language_preference` entre calidades del mismo idioma no
+  permiten que un HLS de baja calidad gane a un M4A de alta calidad.
 - **Editar audio** y la waveform consumen solo `preview_audio`.
 - Si vídeo y audio solo existen separados, FFmpeg WASM los combina con
   `-c copy` en el navegador para la reproducción de vídeo.
@@ -285,9 +293,10 @@ mucho más pequeño.
 
 **Consecuencia**
 
-Aunque haya cierta duplicación de bytes si existe un formato progresivo, se
-acepta para acelerar la waveform y disponer de audio de calidad. No borrar la
-pista de audio tras preparar vídeo.
+La coherencia entre selector y descarga tiene prioridad sobre el antiguo proxy
+de 360p/480p. Aunque haya cierta duplicación de bytes, se acepta para acelerar
+la waveform y disponer de audio de calidad. No borrar la pista de audio tras
+preparar vídeo.
 
 ### DT-010 — Calidad compatible y pista original
 

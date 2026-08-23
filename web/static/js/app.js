@@ -1660,8 +1660,8 @@
     proxy.classList.toggle('is-error', job.state === 'error' || job.state === 'cancelled');
     cancel?.classList.toggle('is-hidden', terminal);
     if (job.state === 'done') {
-      if (strong) strong.textContent = 'Previsualización ligera lista';
-      if (small) small.textContent = 'El editor usará este proxy; la calidad final se elegirá al exportar.';
+      if (strong) strong.textContent = 'Vídeo y audio listos';
+      if (small) small.textContent = 'El editor usará la calidad seleccionada; la salida final se elegirá al exportar.';
       return;
     }
     if (job.state === 'error' || job.state === 'cancelled') {
@@ -1670,7 +1670,7 @@
       return;
     }
     const percent = Math.round(clamp(Number(job.percent) || 0, 0, 100));
-    if (strong) strong.textContent = `Preparando previsualización ligera… ${percent} %`;
+    if (strong) strong.textContent = `Preparando vídeo y audio… ${percent} %`;
     if (small) small.textContent = job.message || 'La descarga continúa en segundo plano.';
   }
 

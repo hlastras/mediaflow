@@ -381,7 +381,7 @@ func betterAudioForTarget(candidate, current formatVM, target string) bool {
 	if candidate.AutoDubbed != current.AutoDubbed {
 		return !candidate.AutoDubbed
 	}
-	if candidate.LanguagePreference != current.LanguagePreference {
+	if !sameAudioLanguage(candidate, current) && candidate.LanguagePreference != current.LanguagePreference {
 		return candidate.LanguagePreference > current.LanguagePreference
 	}
 	if candidateMatch, currentMatch := audioMatchesTarget(candidate, target), audioMatchesTarget(current, target); candidateMatch != currentMatch {
@@ -394,6 +394,9 @@ func betterAudioForTarget(candidate, current formatVM, target string) bool {
 	}
 	if candidateRate, currentRate := audioRate(candidate), audioRate(current); candidateRate != currentRate {
 		return candidateRate > currentRate
+	}
+	if candidate.LanguagePreference != current.LanguagePreference {
+		return candidate.LanguagePreference > current.LanguagePreference
 	}
 	return candidate.ID < current.ID
 }

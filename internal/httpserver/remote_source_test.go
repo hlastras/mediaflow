@@ -28,19 +28,20 @@ func remoteTestConfig(t *testing.T) RuntimeConfig {
 	return config
 }
 
-func TestBuildRemotePreviewPlanUsesLightweightCompatibleTracks(t *testing.T) {
+func TestBuildRemotePreviewPlanMatchesPreferredUITracks(t *testing.T) {
 	items := []formatVM{
 		{ID: "137", Kind: "video", Ext: "mp4", Resolution: "1920x1080", VCodec: "avc1.640028", TBR: "2500k", FileSizeBytes: 50 << 20},
 		{ID: "134", Kind: "video", Ext: "mp4", Resolution: "640x360", VCodec: "avc1.4d401e", TBR: "400k", FileSizeBytes: 8 << 20},
 		{ID: "140-en", Kind: "audio", Ext: "m4a", ACodec: "mp4a.40.2", ABR: "130k", Language: "en", AutoDubbed: true},
-		{ID: "140-es", Kind: "audio", Ext: "m4a", ACodec: "mp4a.40.2", ABR: "128k", Language: "es", Original: true},
+		{ID: "233-es", Kind: "audio", Ext: "mp4", ABR: "48k", Language: "es", LanguagePreference: 10, Original: true},
+		{ID: "140-es", Kind: "audio", Ext: "m4a", ACodec: "mp4a.40.2", ABR: "128k", Language: "es", LanguagePreference: 5, Original: true},
 	}
 
 	plan, audioPlan, err := buildRemotePreviewPlans(items, "video", 180)
 	if err != nil {
 		t.Fatalf("buildRemotePreviewPlans() error = %v", err)
 	}
-	if plan.FormatID != "134" || plan.AudioCodec != "" || plan.NeedsMerge {
+	if plan.FormatID != "137" || plan.AudioCodec != "" || plan.NeedsMerge {
 		t.Fatalf("unexpected preview plan: %#v", plan)
 	}
 	if plan.Container != "mp4" || plan.VideoCodec != "h264" {
@@ -49,9 +50,13 @@ func TestBuildRemotePreviewPlanUsesLightweightCompatibleTracks(t *testing.T) {
 	if audioPlan == nil || audioPlan.FormatID != "140-es" || audioPlan.Container != "m4a" || audioPlan.AudioCodec != "aac" {
 		t.Fatalf("unexpected audio preview plan: %#v", audioPlan)
 	}
+	bestAudioID, bestVideoID := computeBestIDs(items)
+	if bestVideoID != plan.FormatID || bestAudioID != audioPlan.FormatID {
+		t.Fatalf("UI defaults %q/%q do not match preview tracks %q/%q", bestVideoID, bestAudioID, plan.FormatID, audioPlan.FormatID)
+	}
 }
 
-func TestBuildRemotePreviewPlanPrefersProgressiveCombinedMedia(t *testing.T) {
+func TestBuildRemotePreviewPlanPrefersSelectedVideoOnlyTrack(t *testing.T) {
 	items := []formatVM{
 		{ID: "18", Kind: "av", Ext: "mp4", Resolution: "640x360", VCodec: "avc1.42001e", ACodec: "mp4a.40.2", TBR: "600k"},
 		{ID: "134", Kind: "video", Ext: "mp4", Resolution: "640x360", VCodec: "avc1.4d401e"},
@@ -62,8 +67,8 @@ func TestBuildRemotePreviewPlanPrefersProgressiveCombinedMedia(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildRemotePreviewPlan() error = %v", err)
 	}
-	if plan.FormatID != "18" || plan.NeedsMerge || plan.VideoID != "" || plan.AudioID != "" {
-		t.Fatalf("unexpected progressive preview plan: %#v", plan)
+	if plan.FormatID != "134" || plan.NeedsMerge || plan.VideoID != "" || plan.AudioID != "" {
+		t.Fatalf("unexpected selected preview plan: %#v", plan)
 	}
 	if audioPlan == nil || audioPlan.FormatID != "140" {
 		t.Fatalf("unexpected separate audio plan: %#v", audioPlan)
@@ -472,7 +477,7 @@ func TestRemoteExportMaterializationDownloadsTracksWithoutMergingAndIsIdempotent
 	mu.Lock()
 	gotSelectors := append([]string(nil), selectors...)
 	mu.Unlock()
-	if len(gotSelectors) != 4 || countString(gotSelectors, "18") != 1 || countString(gotSelectors, "137") != 1 || countString(gotSelectors, "140") != 2 {
+	if len(gotSelectors) != 4 || countString(gotSelectors, "137") != 2 || countString(gotSelectors, "140") != 2 {
 		t.Fatalf("yt-dlp selectors = %#v", gotSelectors)
 	}
 

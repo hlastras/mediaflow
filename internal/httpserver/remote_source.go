@@ -620,31 +620,28 @@ func buildRemotePreviewPlan(items []formatVM, mediaType string, durationSeconds 
 		return buildAudioPreviewPlan(items, durationSeconds)
 	}
 
-	combined := choosePreviewVideo(items, "av")
-	if combined.ID != "" {
-		size, _, _ := estimateFormatBytes(combined, durationSeconds)
-		container := safePreviewContainer(combined.Ext, "mp4")
-		return remotePreviewPlan{
-			FormatID:      combined.ID,
-			Container:     container,
-			MIMEType:      contentTypeFor(container),
-			VideoCodec:    normalizeVideoCodec(combined.VCodec),
-			AudioCodec:    normalizeAudioCodec(combined.ACodec),
-			EstimatedSize: size,
-		}, nil
+	// Use the same 1080p-oriented selection exposed by the UI. Separate video
+	// is preferred when available so its independently selected original audio
+	// track can be joined in the browser without server-side transcoding.
+	video, ok := bestVideoFormat(items, "video")
+	if !ok {
+		video, ok = bestVideoFormat(items, "av")
 	}
-
-	video := choosePreviewVideo(items, "video")
-	if video.ID == "" {
+	if !ok {
 		return remotePreviewPlan{}, errors.New("no hay una pista de vídeo compatible para la previsualización")
 	}
 	videoSize, _, _ := estimateFormatBytes(video, durationSeconds)
 	container := safePreviewContainer(video.Ext, "mp4")
+	audioCodec := ""
+	if strings.TrimSpace(video.ACodec) != "" {
+		audioCodec = normalizeAudioCodec(video.ACodec)
+	}
 	return remotePreviewPlan{
 		FormatID:      video.ID,
 		Container:     container,
 		MIMEType:      contentTypeFor(container),
 		VideoCodec:    normalizeVideoCodec(video.VCodec),
+		AudioCodec:    audioCodec,
 		EstimatedSize: videoSize,
 	}, nil
 }
@@ -833,45 +830,6 @@ func previewArtifactRole(plan remotePreviewPlan) string {
 		return "preview_video"
 	}
 	return "preview_audio"
-}
-
-func choosePreviewVideo(items []formatVM, kind string) formatVM {
-	candidates := make([]formatVM, 0)
-	for _, item := range items {
-		if item.Kind != kind {
-			continue
-		}
-		_, height := parseResolution(item.Resolution)
-		if height <= 0 {
-			continue
-		}
-		candidates = append(candidates, item)
-	}
-	if len(candidates) == 0 {
-		return formatVM{}
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		_, leftHeight := parseResolution(candidates[i].Resolution)
-		_, rightHeight := parseResolution(candidates[j].Resolution)
-		leftWithin, rightWithin := leftHeight <= 480, rightHeight <= 480
-		if leftWithin != rightWithin {
-			return leftWithin
-		}
-		if leftWithin && leftHeight != rightHeight {
-			return leftHeight > rightHeight
-		}
-		if !leftWithin && leftHeight != rightHeight {
-			return leftHeight < rightHeight
-		}
-		if leftCompatibility, rightCompatibility := videoMP4Compatibility(candidates[i]), videoMP4Compatibility(candidates[j]); leftCompatibility != rightCompatibility {
-			return leftCompatibility > rightCompatibility
-		}
-		if leftProtocol, rightProtocol := directProtocolPreference(candidates[i].Protocol), directProtocolPreference(candidates[j].Protocol); leftProtocol != rightProtocol {
-			return leftProtocol > rightProtocol
-		}
-		return parseRate(candidates[i].TBR) < parseRate(candidates[j].TBR)
-	})
-	return candidates[0]
 }
 
 func safePreviewContainer(container, fallback string) string {

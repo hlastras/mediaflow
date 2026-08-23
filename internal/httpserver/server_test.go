@@ -269,6 +269,17 @@ func TestBestAudioPrefersMP4CompatibleOriginalTrack(t *testing.T) {
 	}
 }
 
+func TestBestAudioDoesNotLetSameLanguagePreferenceSelectLowQualityHLS(t *testing.T) {
+	items := []formatVM{
+		{ID: "233-1", Kind: "audio", Ext: "mp4", ABR: "48k", Language: "es-US", Original: true, LanguagePreference: 10},
+		{ID: "140-1", Kind: "audio", Ext: "m4a", ACodec: "mp4a.40.2", ABR: "130k", Language: "es-US", Original: true, LanguagePreference: 5},
+	}
+
+	if got := bestAudio(items); got != "140-1" {
+		t.Fatalf("bestAudio() = %q, want high-quality original M4A track 140-1", got)
+	}
+}
+
 func TestBestVideoPrefersDirectMP4AtHighestResolution(t *testing.T) {
 	items := []formatVM{
 		{ID: "136", Kind: "video", Ext: "mp4", Resolution: "1280x720", FPS: "30", TBR: "1439k", Protocol: "https", VCodec: "avc1.64001f"},
@@ -289,6 +300,18 @@ func TestBestVideoPrefersCompatibleH264OverHigherResolutionVP9(t *testing.T) {
 
 	if got := bestVideo(items, "video"); got != "137" {
 		t.Fatalf("bestVideo() = %q, want broadly compatible H.264 format 137", got)
+	}
+}
+
+func TestBestVideoCapsAutomaticSelectionAt1080p(t *testing.T) {
+	items := []formatVM{
+		{ID: "401", Kind: "video", Ext: "mp4", Resolution: "3840x2160", FPS: "30", TBR: "12000k", Protocol: "https", VCodec: "avc1.640033"},
+		{ID: "137", Kind: "video", Ext: "mp4", Resolution: "1920x1080", FPS: "30", TBR: "2551k", Protocol: "https", VCodec: "avc1.640028"},
+		{ID: "136", Kind: "video", Ext: "mp4", Resolution: "1280x720", FPS: "30", TBR: "1439k", Protocol: "https", VCodec: "avc1.64001f"},
+	}
+
+	if got := bestVideo(items, "video"); got != "137" {
+		t.Fatalf("bestVideo() = %q, want preferred 1080p format 137", got)
 	}
 }
 

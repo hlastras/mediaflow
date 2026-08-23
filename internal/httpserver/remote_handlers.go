@@ -241,7 +241,7 @@ func (s *Server) startRemotePreview(source remoteSourceManifest, preview remoteP
 			if artifact.Role == "preview_audio" {
 				job.Message = "Descargando el audio para la onda…"
 			} else {
-				job.Message = "Descargando una previsualización ligera de vídeo…"
+				job.Message = "Descargando el vídeo seleccionado…"
 			}
 		})
 		outputPath := s.remote.artifactFilePath(artifact)

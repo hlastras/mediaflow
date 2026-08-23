@@ -940,7 +940,10 @@ func betterAudio(candidate, current formatVM) bool {
 	if candidate.AutoDubbed != current.AutoDubbed {
 		return !candidate.AutoDubbed
 	}
-	if candidate.LanguagePreference != current.LanguagePreference {
+	// language_preference identifies the preferred source track, but yt-dlp can
+	// assign slightly different values to qualities of that same language. Do
+	// not let that make a low-quality HLS variant beat its M4A equivalent.
+	if !sameAudioLanguage(candidate, current) && candidate.LanguagePreference != current.LanguagePreference {
 		return candidate.LanguagePreference > current.LanguagePreference
 	}
 	if candidateCompatibility, currentCompatibility := audioMP4Compatibility(candidate), audioMP4Compatibility(current); candidateCompatibility != currentCompatibility {
@@ -949,7 +952,14 @@ func betterAudio(candidate, current formatVM) bool {
 	if candidateRate, currentRate := audioRate(candidate), audioRate(current); candidateRate != currentRate {
 		return candidateRate > currentRate
 	}
+	if candidate.LanguagePreference != current.LanguagePreference {
+		return candidate.LanguagePreference > current.LanguagePreference
+	}
 	return candidate.ID < current.ID
+}
+
+func sameAudioLanguage(left, right formatVM) bool {
+	return strings.EqualFold(strings.TrimSpace(left.Language), strings.TrimSpace(right.Language))
 }
 
 func audioMP4Compatibility(item formatVM) int {
@@ -970,40 +980,63 @@ func audioMP4Compatibility(item formatVM) int {
 }
 
 func bestVideo(items []formatVM, kind string) string {
-	bestIdx := -1
-	bestArea := -1
-	bestFps := -1
-	bestCompatibility := -1
-	bestProtocol := -1
-	bestTbr := -1
-	for i, it := range items {
-		if it.Kind != kind {
-			continue
-		}
-		w, h := parseResolution(it.Resolution)
-		area := w * h
-		fps := parseFPSInt(it.FPS)
-		compatibility := videoMP4Compatibility(it)
-		protocol := directProtocolPreference(it.Protocol)
-		tbr := parseRate(it.TBR)
-		if compatibility > bestCompatibility ||
-			(compatibility == bestCompatibility && area > bestArea) ||
-			(compatibility == bestCompatibility && area == bestArea && fps > bestFps) ||
-			(compatibility == bestCompatibility && area == bestArea && fps == bestFps && protocol > bestProtocol) ||
-			(compatibility == bestCompatibility && area == bestArea && fps == bestFps && protocol == bestProtocol && tbr > bestTbr) ||
-			(compatibility == bestCompatibility && area == bestArea && fps == bestFps && protocol == bestProtocol && tbr == bestTbr && (bestIdx == -1 || it.ID < items[bestIdx].ID)) {
-			bestIdx = i
-			bestArea = area
-			bestFps = fps
-			bestCompatibility = compatibility
-			bestProtocol = protocol
-			bestTbr = tbr
-		}
-	}
-	if bestIdx >= 0 {
-		return items[bestIdx].ID
+	best, ok := bestVideoFormat(items, kind)
+	if ok {
+		return best.ID
 	}
 	return ""
+}
+
+const preferredVideoHeight = 1080
+
+func bestVideoFormat(items []formatVM, kind string) (formatVM, bool) {
+	best := formatVM{}
+	found := false
+	for _, candidate := range items {
+		if candidate.Kind != kind {
+			continue
+		}
+		width, height := parseResolution(candidate.Resolution)
+		if width <= 0 || height <= 0 {
+			continue
+		}
+		if !found || betterPreferredVideo(candidate, best) {
+			best = candidate
+			found = true
+		}
+	}
+	return best, found
+}
+
+func betterPreferredVideo(candidate, current formatVM) bool {
+	if candidateCompatibility, currentCompatibility := videoMP4Compatibility(candidate), videoMP4Compatibility(current); candidateCompatibility != currentCompatibility {
+		return candidateCompatibility > currentCompatibility
+	}
+	candidateWidth, candidateHeight := parseResolution(candidate.Resolution)
+	currentWidth, currentHeight := parseResolution(current.Resolution)
+	candidateWithinTarget := candidateHeight <= preferredVideoHeight
+	currentWithinTarget := currentHeight <= preferredVideoHeight
+	if candidateWithinTarget != currentWithinTarget {
+		return candidateWithinTarget
+	}
+	candidateArea := candidateWidth * candidateHeight
+	currentArea := currentWidth * currentHeight
+	if candidateArea != currentArea {
+		if candidateWithinTarget {
+			return candidateArea > currentArea
+		}
+		return candidateArea < currentArea
+	}
+	if candidateFPS, currentFPS := parseFPSInt(candidate.FPS), parseFPSInt(current.FPS); candidateFPS != currentFPS {
+		return candidateFPS > currentFPS
+	}
+	if candidateProtocol, currentProtocol := directProtocolPreference(candidate.Protocol), directProtocolPreference(current.Protocol); candidateProtocol != currentProtocol {
+		return candidateProtocol > currentProtocol
+	}
+	if candidateRate, currentRate := parseRate(candidate.TBR), parseRate(current.TBR); candidateRate != currentRate {
+		return candidateRate > currentRate
+	}
+	return candidate.ID < current.ID
 }
 
 func videoMP4Compatibility(item formatVM) int {

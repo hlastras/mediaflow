@@ -58,38 +58,47 @@
         <div class="proxy-state" id="proxyState">
           <span class="status-dot"></span>
           {{ if eq .ProcessingMode "client" }}
-            <div><strong>Preparando previsualización ligera</strong><small>Podrás abrir el editor mientras continúa la descarga.</small></div>
+            <div><strong>Preparando vídeo y audio</strong><small>Se está descargando la selección automática para abrir el editor.</small></div>
             <button class="btn ghost proxy-cancel is-hidden" id="cancelPreviewBtn" type="button">Cancelar</button>
           {{ else }}
             <div><strong>Previsualización bajo demanda</strong><small>Se preparará la calidad seleccionada al abrir el editor.</small></div>
           {{ end }}
         </div>
-        <div class="media-quality-options" id="mediaQualityOptions">
-          <div class="media-quality-field" id="videoQualityField">
-            <span class="media-quality-heading">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z" /><rect x="2" y="6" width="14" height="12" rx="2" /></svg>
-              <span><strong>Calidad de vídeo</strong><small id="videoQualityHint">Elige una resolución</small></span>
+        <details class="media-advanced" id="mediaAdvancedOptions">
+          <summary>
+            <span>
+              <strong>Opciones avanzadas</strong>
+              <small>Cambia la selección automática solo si la pista no es correcta</small>
             </span>
-            <label class="media-quality-control" for="mediaVideoQualitySelect">
-              <span>Resolución</span>
-              <select id="mediaVideoQualitySelect"></select>
-            </label>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+          </summary>
+          <div class="media-quality-options" id="mediaQualityOptions">
+            <div class="media-quality-field" id="videoQualityField">
+              <span class="media-quality-heading">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z" /><rect x="2" y="6" width="14" height="12" rx="2" /></svg>
+                <span><strong>Calidad de vídeo</strong><small id="videoQualityHint">Elige una resolución</small></span>
+              </span>
+              <label class="media-quality-control" for="mediaVideoQualitySelect">
+                <span>Resolución</span>
+                <select id="mediaVideoQualitySelect"></select>
+              </label>
+            </div>
+            <div class="media-quality-field" id="audioQualityField">
+              <span class="media-quality-heading">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
+                <span><strong>Audio</strong><small id="audioQualityHint">Elige pista y calidad</small></span>
+              </span>
+              <label class="media-quality-control" for="mediaAudioTrackSelect">
+                <span>Pista</span>
+                <select id="mediaAudioTrackSelect"></select>
+              </label>
+              <label class="media-quality-control" for="mediaAudioQualitySelect">
+                <span>Calidad</span>
+                <select id="mediaAudioQualitySelect"></select>
+              </label>
+            </div>
           </div>
-          <div class="media-quality-field" id="audioQualityField">
-            <span class="media-quality-heading">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
-              <span><strong>Audio</strong><small id="audioQualityHint">Elige pista y calidad</small></span>
-            </span>
-            <label class="media-quality-control" for="mediaAudioTrackSelect">
-              <span>Pista</span>
-              <select id="mediaAudioTrackSelect"></select>
-            </label>
-            <label class="media-quality-control" for="mediaAudioQualitySelect">
-              <span>Calidad</span>
-              <select id="mediaAudioQualitySelect"></select>
-            </label>
-          </div>
-        </div>
+        </details>
         <div class="media-download-row">
           <button class="btn primary media-download-action" id="downloadMediaBtn" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
