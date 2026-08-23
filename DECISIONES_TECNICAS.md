@@ -91,6 +91,13 @@ control requerido.
 - El zoom conserva el instante bajo el puntero y se limita al viewport de la
   onda; inicio, fin, selección y playhead comparten la misma transformación
   tiempo ↔ píxel.
+- La rueda o gesto vertical controla el zoom incluso si el puntero está sobre
+  un handle. El gesto horizontal desplaza el viewport sin cambiar el zoom;
+  `Mayús + rueda` ofrece el mismo desplazamiento a ratones sin rueda lateral.
+- El máximo no es un valor global fijo: se calcula como `duración / 0,3 s`.
+  Por tanto, el mayor zoom siempre muestra una ventana temporal de 0,3 s
+  (o el medio completo si dura menos), independientemente de si el audio dura
+  segundos u horas.
 - P3 conserva botones explícitos para llevar el inicio a cero y el final a la
   duración total, además de timecodes editables.
 - Al entrar no existe una selección implícita de todo el medio.
@@ -486,8 +493,8 @@ exportación.
 - Probar archivos locales en `client` sin ninguna petición a `/api/upload`.
 - Probar el mismo rango y salida en `client` y `server`.
 - Ejecutar la regresión `0 → 3.849` en WAV y MP3, tanto preview como exportación.
-- Verificar zoom anclado, drag, `pointercancel`, pérdida de captura y Escape en
-  la waveform.
+- Verificar zoom vertical anclado, desplazamiento horizontal, rueda sobre los
+  handles, drag, `pointercancel`, pérdida de captura y Escape en la waveform.
 - Verificar que no aparece una selección inicial automática.
 - Verificar vídeo rápido y preciso por separado.
 - Confirmar que AV1 se rechaza antes de P3 en modo cliente.

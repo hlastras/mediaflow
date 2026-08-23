@@ -2416,6 +2416,8 @@
 
     function setupWaveform() {
       if (!waveCanvas) return null;
+      const navigation = window.MediaFlowWaveformNavigation;
+      if (!navigation) throw new Error('No se ha cargado la navegación de la onda de audio.');
       let decoded = null;
       let loading = null;
       let zoom = 1;
@@ -2518,33 +2520,55 @@
         }
       }
 
-      function zoomAt(x, factor) {
-        if (!duration) return;
-        const anchor = xToTime(x);
-        const ratio = clamp(x / waveCanvas.clientWidth, 0, 1);
-        const nextZoom = clamp(zoom * factor, 1, 50);
-        const nextSpan = duration / nextZoom;
-        let nextStart = anchor - ratio * nextSpan;
-        let nextEnd = nextStart + nextSpan;
-        if (nextStart < 0) { nextStart = 0; nextEnd = nextSpan; }
-        if (nextEnd > duration) { nextEnd = duration; nextStart = Math.max(0, duration - nextSpan); }
-        zoom = nextZoom;
-        viewportStart = nextStart;
-        viewportEnd = nextEnd;
-        $('#zoomLevel').textContent = `${zoom.toFixed(1)}×`;
+      function refreshViewport() {
+        const level = $('#zoomLevel');
+        if (level) {
+          const maximum = navigation.maxZoomForDuration(duration);
+          level.textContent = `${zoom.toFixed(zoom < 100 ? 1 : 0)}×`;
+          level.title = `Zoom máximo para este audio: ${maximum.toFixed(maximum < 100 ? 1 : 0)}×`;
+        }
         $('#waveRangeStart').textContent = secondsToClock(viewportStart, true);
         $('#waveRangeEnd').textContent = secondsToClock(viewportEnd, true);
         updateSelectionUI();
+      }
+
+      function zoomAt(x, factor) {
+        if (!duration) return;
+        const ratio = clamp(x / waveCanvas.clientWidth, 0, 1);
+        const next = navigation.zoomViewport({
+          duration,
+          start: viewportStart,
+          end: viewportEnd,
+          zoom,
+          factor,
+          anchorRatio: ratio,
+          maxZoom: navigation.maxZoomForDuration(duration),
+        });
+        zoom = next.zoom;
+        viewportStart = next.start;
+        viewportEnd = next.end;
+        refreshViewport();
+      }
+
+      function panByPixels(deltaPixels) {
+        if (!duration || zoom <= 1) return;
+        const next = navigation.panViewport({
+          duration,
+          start: viewportStart,
+          end: viewportEnd,
+          deltaPixels,
+          surfaceWidth: waveCanvas.clientWidth,
+        });
+        viewportStart = next.start;
+        viewportEnd = next.end;
+        refreshViewport();
       }
 
       function reset() {
         zoom = 1;
         viewportStart = 0;
         viewportEnd = duration;
-        $('#zoomLevel').textContent = '1.0×';
-        $('#waveRangeStart').textContent = secondsToClock(0, true);
-        $('#waveRangeEnd').textContent = secondsToClock(duration, true);
-        updateSelectionUI();
+        refreshViewport();
       }
 
       function reload() {
@@ -2554,11 +2578,24 @@
         draw();
       }
 
-      waveCanvas.addEventListener('wheel', (event) => {
+      playerBox.addEventListener('wheel', (event) => {
+        if (event.target !== waveCanvas && !event.target.closest?.('.waveform-handle')) return;
         event.preventDefault();
         const rect = waveCanvas.getBoundingClientRect();
-        const factor = event.deltaY < 0 ? 1.22 : 1 / 1.22;
-        zoomAt(event.clientX - rect.left, factor);
+        const deltas = navigation.normalizeWheelDeltas(event, rect.width);
+        const gesture = navigation.classifyWheelGesture({
+          deltaX: deltas.x,
+          deltaY: deltas.y,
+          shiftKey: event.shiftKey,
+        });
+        if (gesture.kind === 'pan') {
+          panByPixels(gesture.delta);
+          return;
+        }
+        if (gesture.kind === 'zoom') {
+          const factor = Math.exp(-gesture.delta * .0025);
+          zoomAt(event.clientX - rect.left, factor);
+        }
       }, { passive: false });
       $('#zoomInBtn')?.addEventListener('click', () => zoomAt(waveCanvas.clientWidth / 2, 2));
       $('#zoomOutBtn')?.addEventListener('click', () => zoomAt(waveCanvas.clientWidth / 2, .5));
@@ -2633,7 +2670,7 @@
       });
       document.addEventListener('mediaflow:themechange', draw);
       new ResizeObserver(() => { draw(); updateSelectionUI(); }).observe(playerBox);
-      return { draw, reset, reload, zoomAt, timeToX, xToTime, getDecodedBuffer: decode };
+      return { draw, reset, reload, zoomAt, panByPixels, timeToX, xToTime, getDecodedBuffer: decode };
     }
 
     waveform = setupWaveform();
