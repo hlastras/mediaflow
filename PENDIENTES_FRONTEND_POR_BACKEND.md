@@ -18,8 +18,8 @@ No describe cambios ya resueltos de maquetación, temas, recorte, waveform o zoo
 | Hecho | Modal de descarga remota | Usa catálogo normalizado, tamaños y opciones ejecutables | Ninguna para la descarga remota directa |
 | Hecho | Proxy y exportación remota | P3 reutiliza el proxy y materializa la calidad final al exportar | Ninguna para el recorte rápido en modo cliente |
 | Hecho | Archivo local | En cliente permanece en la pestaña; en servidor conserva manifiesto validado | Ninguna para este flujo |
-| P1 servidor / Hecho cliente local | Recorte/exportación | WASM publica progreso local; FFmpeg nativo continúa síncrono | Trabajo asíncrono solo para el modo servidor y futuros artefactos remotos |
-| P1 | Errores | Algunos endpoints responden texto plano | Errores JSON estables, localizables y recuperables |
+| P1 servidor / Hecho cliente | Recorte/exportación | Ambos motores comparten rango, formato, precisión y operaciones; WASM publica progreso local y FFmpeg nativo continúa síncrono | Trabajo asíncrono solo para el modo servidor y futuros artefactos remotos |
+| Hecho en APIs de operación | Errores | Subida, preparación, descarga, progreso, materialización y recorte usan errores JSON estables | Mantener el contrato al añadir nuevos endpoints |
 | P1 parcial | Ciclo de vida de trabajos | **Nuevo** cancela y elimina la sesión del proxy remoto | Falta unificar cancelación de descarga, recorte servidor y futuros subtítulos |
 | Fuera de esta fase | Subtítulos | Panel visible pero desactivado | Se abordará más adelante cuando exista acceso a IA para transcripción y traducción |
 | P2 | Nombre de salida | Se utilizan nombres genéricos `mediaflow-*` | Nombre sugerido basado en título o archivo original y operación aplicada |
@@ -239,6 +239,21 @@ porcentaje de FFmpeg WASM, permite cancelar/reintentar y ofrece el `Blob` final
 sin enviarlo al backend. En modo servidor, `POST /api/trim` continúa procesando
 el recorte y devolviendo el attachment en la misma respuesta, sin progreso
 consultable.
+
+La Fase 7 unificó el contrato previo al procesamiento. La UI crea una única
+solicitud con motor, tipo de medio, fuente, rango, salida y precisión. El
+adaptador cliente la entrega a FFmpeg WASM y el adaptador servidor la convierte
+al formulario de `/api/trim`. Los dos motores comparten estas operaciones:
+
+- `fast-cut`: conserva streams y puede ajustar el inicio a un fotograma clave.
+- `exact-cut`: recodifica a MP4 H.264/AAC para un rango exacto.
+- `audio-convert`: genera MP3, M4A/AAC u Opus.
+- `video-transcode`: normaliza una fuente incompatible en el motor cliente.
+
+Los errores de estos flujos tienen `{code, message}` estable. La diferencia que
+permanece es deliberada y visible: el navegador publica su propio progreso,
+mientras `/api/trim` devuelve el resultado al terminar y no ofrece todavía un
+trabajo asíncrono consultable.
 
 Marcadores actuales:
 

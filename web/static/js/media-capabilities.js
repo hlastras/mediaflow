@@ -1,9 +1,11 @@
+import { EXPORT_OPERATIONS } from './export-contract.js';
+
 export const CLIENT_MEDIA_CAPABILITIES = Object.freeze({
   operations: Object.freeze([
-    'fast-cut',
-    'exact-cut',
-    'audio-convert',
-    'video-transcode',
+    EXPORT_OPERATIONS.FAST_CUT,
+    EXPORT_OPERATIONS.EXACT_CUT,
+    EXPORT_OPERATIONS.AUDIO_CONVERT,
+    EXPORT_OPERATIONS.VIDEO_TRANSCODE,
     'burn-subtitles',
   ]),
   inputVideoCodecs: Object.freeze({

@@ -54,8 +54,8 @@ func TestBuildUploadedMediaProbeClassifiesVideoAndIgnoresCoverArt(t *testing.T) 
 	if probe.MediaType != "video" || probe.Width != 1920 || probe.Height != 1080 || probe.VideoCodec != "h264" {
 		t.Fatalf("unexpected video metadata: %#v", probe)
 	}
-	if !reflect.DeepEqual(probe.AvailableOutputs, []string{"original"}) {
-		t.Fatalf("video outputs = %#v, want original only", probe.AvailableOutputs)
+	if !reflect.DeepEqual(probe.AvailableOutputs, []string{"original", "mp4-compatible"}) {
+		t.Fatalf("video outputs = %#v, want original and compatible MP4", probe.AvailableOutputs)
 	}
 }
 

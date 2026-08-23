@@ -4,7 +4,7 @@
 
 **Fecha:** 22/08/2026
 
-**Estado:** Fases 0, 1, 2, 3, 4 y 5 implementadas; Fase 6 queda aplazada hasta disponer del servicio de subtítulos
+**Estado:** Fases 0, 1, 2, 3, 4, 5 y 7 implementadas; Fase 6 queda aplazada hasta disponer del servicio de subtítulos
 
 **Alcance:** recorte, conversión de formato/códec y futura incrustación de subtítulos. La generación y traducción de subtítulos siguen fuera de esta fase.
 
@@ -29,10 +29,10 @@ Las pruebas en Chrome confirman la viabilidad técnica de cortar audio/vídeo,
 extraer audio, recodificar y quemar subtítulos. También han permitido detectar
 límites reales, en especial la imposibilidad de decodificar AV1 con el núcleo
 actual. La matriz de Chrome/Edge, Firefox y Safari continúa siendo obligatoria
-antes de considerar el procesamiento cliente apto para producción. El flujo de
-producción continúa usando el backend por defecto; al elegir explícitamente
-`client`, las rutas que recodificarían en el servidor se bloquean hasta que las
-fases siguientes conecten el editor al motor del navegador.
+antes de considerar el procesamiento cliente apto para producción. El
+despliegue usa el backend por defecto; al elegir explícitamente `client`, el
+editor real ejecuta las operaciones en el navegador y las rutas nativas se
+bloquean para impedir un fallback silencioso.
 
 La Fase 1 ya está implementada. El despliegue selecciona de forma estricta
 `MEDIAFLOW_PROCESSING_MODE=client|server`, publica el modo en el documento y
@@ -80,6 +80,15 @@ estimaciones orientativas de tiempo, salida y memoria. Los límites dependen de
 RAM declarada, hilos lógicos y disponibilidad del núcleo multihilo; una
 operación que exceda el presupuesto seguro se bloquea antes de descargar o
 cargar FFmpeg. La recodificación usa como máximo tres hilos de vídeo.
+
+La Fase 7 consolida ambos motores bajo el mismo contrato de exportación. La UI
+normaliza fuente, rango, formato y precisión una sola vez, y adapta esa
+solicitud al motor configurado. `fast-cut`, `exact-cut`, `audio-convert` y
+`video-transcode` son ahora operaciones compartidas. El servidor admite el
+mismo selector Rápido/Preciso para vídeo: el primero conserva streams y el
+segundo genera MP4 H.264/AAC. Los endpoints de subida, preparación, descarga,
+progreso y recorte devuelven errores JSON estables. Las pruebas inyectan el
+ejecutor nativo y garantizan que el modo cliente nunca lo invoca.
 
 ## 1. Decisión propuesta
 
@@ -501,6 +510,17 @@ Cuando exista el servicio de transcripción/traducción:
   preparación del origen.
 - Añadir tests que aseguren que cada modo ejecuta FFmpeg únicamente en el lugar
   configurado.
+
+**Resultado:** implementado. `web/static/js/export-contract.js` define el
+contrato que consume la UI y centraliza la lectura de errores API. Su
+vocabulario coincide con `internal/httpserver/export_contract.go`, donde el
+modo servidor planifica copia rápida, recorte exacto H.264/AAC y conversiones
+de audio. El formulario del editor envía el mismo rango, salida y precisión a
+ambos adaptadores. Los formatos locales de vídeo incluyen explícitamente
+`mp4-compatible`; si la fuente no es H.264/AAC, esa salida fuerza el plan
+preciso también en el backend. Se conserva `/api/trim` síncrono en servidor y
+el progreso local de WASM en cliente, una diferencia de transporte que queda
+publicada en el inventario de pendientes sin duplicar la decisión de producto.
 
 ## 11. Seguridad y operación en la Raspberry
 

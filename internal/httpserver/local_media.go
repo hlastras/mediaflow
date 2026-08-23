@@ -44,6 +44,9 @@ func (m localMedia) availableOutputsValue() string {
 }
 
 func (m localMedia) supportsOutput(output string) bool {
+	if m.MediaType == "video" && output == "mp4-compatible" {
+		return true
+	}
 	for _, candidate := range m.AvailableOutputs {
 		if candidate == output {
 			return true
@@ -316,6 +319,9 @@ func localMediaMIMEType(mediaType, container string) string {
 
 func availableLocalOutputs(mediaType, container string) []string {
 	outputs := []string{"original"}
+	if mediaType == "video" {
+		return append(outputs, "mp4-compatible")
+	}
 	if mediaType != "audio" {
 		return outputs
 	}

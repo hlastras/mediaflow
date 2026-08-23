@@ -3,6 +3,7 @@ import {
   CLIENT_MEDIA_CAPABILITIES,
   evaluateClientMediaInput,
 } from '/static/js/media-capabilities.js';
+import { EXPORT_OPERATIONS } from '/static/js/export-contract.js';
 import { createLimitedFFmpegLogger } from '/static/js/ffmpeg-log.js';
 
 export { createLimitedFFmpegLogger } from '/static/js/ffmpeg-log.js';
@@ -91,7 +92,7 @@ function codecConfig(collection, requested, fallback, kind) {
 function outputDetails(operation, input, requestedFormat, videoCodec, audioCodec) {
   const inputExtension = extensionOf(input.name, input.type?.startsWith('audio/') ? 'm4a' : 'mp4');
   switch (operation) {
-    case 'audio-convert': {
+    case EXPORT_OPERATIONS.AUDIO_CONVERT: {
       const audio = codecConfig(AUDIO_CODECS, audioCodec, 'mp3', 'audio');
       return { extension: audio.extension, mimeType: MIME_TYPES[audio.extension] };
     }
@@ -101,14 +102,14 @@ function outputDetails(operation, input, requestedFormat, videoCodec, audioCodec
       return { extension: 'm4a', mimeType: MIME_TYPES.m4a };
     case 'audio-opus':
       return { extension: 'opus', mimeType: MIME_TYPES.opus };
-    case 'exact-cut':
+    case EXPORT_OPERATIONS.EXACT_CUT:
     case 'burn-subtitles':
     case 'h264-sample':
-    case 'video-transcode': {
+    case EXPORT_OPERATIONS.VIDEO_TRANSCODE: {
       const video = codecConfig(VIDEO_CODECS, videoCodec, 'h264', 'vídeo');
       return { extension: video.extension, mimeType: MIME_TYPES[video.extension] };
     }
-    case 'fast-cut': {
+    case EXPORT_OPERATIONS.FAST_CUT: {
       const extension = requestedFormat || inputExtension;
       return { extension, mimeType: MIME_TYPES[extension] || input.type || 'application/octet-stream' };
     }
@@ -141,7 +142,7 @@ function operationArgs({
   );
   const video = codecConfig(VIDEO_CODECS, videoCodec, 'h264', 'vídeo');
   const audio = codecConfig(AUDIO_CODECS, audioCodec, video.extension === 'webm' ? 'opus' : 'aac', 'audio');
-  const videoOperation = ['exact-cut', 'h264-sample', 'video-transcode', 'burn-subtitles'].includes(operation);
+  const videoOperation = [EXPORT_OPERATIONS.EXACT_CUT, 'h264-sample', EXPORT_OPERATIONS.VIDEO_TRANSCODE, 'burn-subtitles'].includes(operation);
   const compatibleAudio = video.extension === 'webm' ? ['opus', 'vorbis'] : ['aac', 'mp3'];
   if (videoOperation && !compatibleAudio.includes(audio.key)) {
     throw new MediaProcessorError(
@@ -154,7 +155,7 @@ function operationArgs({
   const containerFinish = outputPath.endsWith('.mp4') || outputPath.endsWith('.m4a') ? mp4Finish : [];
 
   switch (operation) {
-    case 'fast-cut':
+    case EXPORT_OPERATIONS.FAST_CUT:
       if (audioInputPath) {
         return [
           ...rangeBeforeInput,
@@ -179,9 +180,9 @@ function operationArgs({
         ...(outputPath.endsWith('.mp4') ? mp4Finish : []),
         outputPath,
       ];
-    case 'exact-cut':
+    case EXPORT_OPERATIONS.EXACT_CUT:
     case 'h264-sample':
-    case 'video-transcode':
+    case EXPORT_OPERATIONS.VIDEO_TRANSCODE:
       return [
         ...rangeBeforeInput,
         '-i', inputPath,
@@ -193,7 +194,7 @@ function operationArgs({
         ...containerFinish,
         outputPath,
       ];
-    case 'audio-convert':
+    case EXPORT_OPERATIONS.AUDIO_CONVERT:
       return [
         ...rangeBeforeInput,
         '-i', inputPath,
@@ -453,8 +454,8 @@ export class MediaProcessor extends EventTarget {
     const audioInputPath = audioInput ? `${mountPoint}/${audioInputName}` : '';
     const outputPath = `/mediaflow-output.${output.extension}`;
     const subtitlePath = `${mountPoint}/subtitles.srt`;
-    const usesVideoEncoder = ['exact-cut', 'h264-sample', 'video-transcode', 'burn-subtitles'].includes(operation);
-    const usesAudioEncoder = usesVideoEncoder || ['audio-convert', 'audio-mp3', 'audio-m4a', 'audio-opus'].includes(operation);
+    const usesVideoEncoder = [EXPORT_OPERATIONS.EXACT_CUT, 'h264-sample', EXPORT_OPERATIONS.VIDEO_TRANSCODE, 'burn-subtitles'].includes(operation);
+    const usesAudioEncoder = usesVideoEncoder || [EXPORT_OPERATIONS.AUDIO_CONVERT, 'audio-mp3', 'audio-m4a', 'audio-opus'].includes(operation);
     const selectedVideoCodec = usesVideoEncoder ? codecConfig(VIDEO_CODECS, videoCodec, 'h264', 'vídeo').key : null;
     const fixedAudioCodec = {
       'audio-mp3': 'mp3',
@@ -462,7 +463,7 @@ export class MediaProcessor extends EventTarget {
       'audio-opus': 'opus',
     }[operation];
     const selectedAudioCodec = usesAudioEncoder
-      ? codecConfig(AUDIO_CODECS, fixedAudioCodec || audioCodec, operation === 'audio-convert' ? 'mp3' : 'aac', 'audio').key
+      ? codecConfig(AUDIO_CODECS, fixedAudioCodec || audioCodec, operation === EXPORT_OPERATIONS.AUDIO_CONVERT ? 'mp3' : 'aac', 'audio').key
       : null;
     const encoderThreads = clamp(
       Math.round(seconds(videoThreads, DEFAULT_VIDEO_ENCODER_THREADS)),

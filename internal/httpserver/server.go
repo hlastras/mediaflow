@@ -33,6 +33,7 @@ type Server struct {
 	remoteSlots            chan struct{}
 	remoteMaterializations sync.Mutex
 	probeFile              func(context.Context, string, string) (uploadedMediaProbe, error)
+	nativeFFmpegRunner     func(context.Context, []string) error
 	ffmpegLab              bool
 	processingMode         ProcessingMode
 	stagingDir             string
@@ -99,11 +100,28 @@ func NewServerWithConfig(config RuntimeConfig) *Server {
 	}
 	remote.startCollector()
 	s.probeFile = probeUploadedMedia
+	s.nativeFFmpegRunner = runNativeFFmpeg
 	s.ffmpegLab = envEnabled("MEDIAFLOW_FFMPEG_LAB")
 	s.processingMode = config.ProcessingMode
 
 	s.routes()
 	return s
+}
+
+func runNativeFFmpeg(ctx context.Context, args []string) error {
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	if stderr, err := cmd.StderrPipe(); err == nil {
+		go io.Copy(logWriter{"ffmpeg"}, stderr)
+	}
+	return cmd.Run()
+}
+
+func (s *Server) runNativeFFmpeg(ctx context.Context, args []string) error {
+	runner := s.nativeFFmpegRunner
+	if runner == nil {
+		runner = runNativeFFmpeg
+	}
+	return runner(ctx, args)
 }
 
 func (s *Server) routes() {
@@ -1127,21 +1145,21 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 // It returns {id} and progress can be polled via /api/progress?id=...
 func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Este endpoint solo admite solicitudes POST.")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "La solicitud de descarga no se puede interpretar.")
 		return
 	}
 	url := strings.TrimSpace(r.Form.Get("url"))
 	if url == "" {
-		http.Error(w, "url requerida", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "url_required", "Introduce un enlace para descargar.")
 		return
 	}
 	selection, err := resolveMediaSelection(r.Form)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "invalid_export_option", err.Error())
 		return
 	}
 	if s.rejectClientNativeTranscode(w, selection) {
@@ -1154,7 +1172,7 @@ func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
 	root := s.stagingRootPath()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		log.Printf("download-start mkdir error: %v", err)
-		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "staging_unavailable", "No se pudo preparar el almacenamiento temporal.")
 		return
 	}
 	id := newID()
@@ -1466,21 +1484,21 @@ func (js *jobStore) clearCancel(id string) {
 // It returns {id} immediately. Poll /api/progress?id=... to read status.
 func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Este endpoint solo admite solicitudes POST.")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "La solicitud de preparación no se puede interpretar.")
 		return
 	}
 	url := strings.TrimSpace(r.Form.Get("url"))
 	if url == "" {
-		http.Error(w, "url requerida", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "url_required", "Introduce un enlace para preparar.")
 		return
 	}
 	selection, err := resolveMediaSelection(r.Form)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "invalid_export_option", err.Error())
 		return
 	}
 	if s.rejectClientNativeTranscode(w, selection) {
@@ -1493,7 +1511,7 @@ func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 	root := s.stagingRootPath()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		log.Printf("staging mkdir error: %v", err)
-		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "staging_unavailable", "No se pudo preparar el almacenamiento temporal.")
 		return
 	}
 	id := newID()
@@ -1609,12 +1627,12 @@ func (s *Server) handleStageStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	if id == "" {
-		http.Error(w, "id requerido", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "job_required", "Falta el identificador del trabajo.")
 		return
 	}
 	st, ok := s.jobs.get(id)
 	if !ok {
-		http.Error(w, "no encontrado", http.StatusNotFound)
+		writeAPIError(w, http.StatusNotFound, "job_not_found", "El trabajo ya no está disponible.")
 		return
 	}
 	// Log percent returned to frontend
@@ -1668,7 +1686,7 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 // exposes an opaque media ID, original identity and supported export formats.
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Este endpoint solo admite solicitudes POST.")
 		return
 	}
 	if s.processingMode.UsesClient() {
@@ -1682,7 +1700,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// Limit the in-memory portion; file content streams from temp files
 	if err := r.ParseMultipartForm(32 << 20); err != nil { // 32 MiB memory cap
-		http.Error(w, "bad multipart", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "invalid_upload", "La subida no se puede interpretar.")
 		return
 	}
 	if r.MultipartForm != nil {
@@ -1690,7 +1708,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
-		http.Error(w, "file requerido", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "file_required", "Selecciona un archivo para subir.")
 		return
 	}
 	defer file.Close()
@@ -1699,19 +1717,19 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	root := s.media.root
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		log.Printf("staging mkdir error: %v", err)
-		http.Error(w, "no se pudo preparar staging", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "staging_unavailable", "No se pudo preparar el almacenamiento temporal.")
 		return
 	}
 
 	// Sanitize filename and reject unknown extensions before writing staging.
 	orig := filepath.Base(strings.TrimSpace(header.Filename))
 	if orig == "" || orig == "." {
-		http.Error(w, "nombre de archivo inválido", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "invalid_filename", "El nombre del archivo no es válido.")
 		return
 	}
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(orig), "."))
 	if !supportedUploadExtension(ext) {
-		http.Error(w, "formato de archivo no compatible", http.StatusBadRequest)
+		writeAPIError(w, http.StatusUnsupportedMediaType, "unsupported_input", "El formato del archivo no es compatible.")
 		return
 	}
 	mediaID := "media_" + newID()
@@ -1727,19 +1745,19 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	out, err := os.Create(outPath)
 	if err != nil {
 		log.Printf("upload create error: %v", err)
-		http.Error(w, "no se pudo almacenar archivo", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "upload_storage_failed", "No se pudo almacenar el archivo.")
 		return
 	}
 	written, err := io.Copy(out, file)
 	if err != nil {
 		out.Close()
 		log.Printf("upload write error: %v", err)
-		http.Error(w, "error guardando archivo", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "upload_storage_failed", "No se pudo guardar el archivo completo.")
 		return
 	}
 	if err := out.Close(); err != nil {
 		log.Printf("upload close error: %v", err)
-		http.Error(w, "error guardando archivo", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "upload_storage_failed", "No se pudo finalizar la subida.")
 		return
 	}
 
@@ -1748,7 +1766,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	probe, err := s.probeFile(ctx, outPath, ext)
 	if err != nil {
 		log.Printf("upload probe error file=%q: %v", orig, err)
-		http.Error(w, "el archivo no contiene audio o vídeo compatible", http.StatusBadRequest)
+		writeAPIError(w, http.StatusUnsupportedMediaType, "unsupported_input", "El archivo no contiene audio o vídeo compatible.")
 		return
 	}
 	if s.processingMode.UsesClient() {
@@ -1778,7 +1796,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.media.save(media); err != nil {
 		log.Printf("upload manifest error: %v", err)
-		http.Error(w, "no se pudo registrar el archivo", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "media_registration_failed", "No se pudo registrar el archivo.")
 		return
 	}
 	keepFile = true
@@ -1867,7 +1885,7 @@ func writeAPIError(w http.ResponseWriter, status int, code, message string) {
 // - container: optional (default mp4)
 func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Este endpoint solo admite solicitudes POST.")
 		return
 	}
 	if s.processingMode.UsesClient() {
@@ -1875,57 +1893,52 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 			w,
 			http.StatusConflict,
 			"client_processing_required",
-			"Este despliegue procesa en el navegador. La exportación cliente se integrará en la siguiente fase y el servidor no ejecutará FFmpeg como alternativa silenciosa.",
+			"Este despliegue procesa en el navegador y el servidor no ejecutará FFmpeg como alternativa silenciosa.",
 		)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "La solicitud de exportación no se puede interpretar.")
 		return
 	}
-	mediaRef := strings.TrimSpace(r.Form.Get("media_id"))
-	if mediaRef == "" {
-		mediaRef = strings.TrimSpace(r.Form.Get("media"))
-	}
-	if mediaRef == "" || filepath.Base(mediaRef) != mediaRef {
-		http.Error(w, "media requerido", http.StatusBadRequest)
+	request, err := parseTrimExportRequest(r.Form)
+	if err != nil {
+		code, message := exportErrorDetails(err)
+		writeAPIError(w, http.StatusBadRequest, code, message)
 		return
 	}
-	startStr := strings.TrimSpace(r.Form.Get("start"))
-	endStr := strings.TrimSpace(r.Form.Get("end"))
-	if startStr == "" || endStr == "" {
-		http.Error(w, "rango requerido", http.StatusBadRequest)
+	mediaRef := request.MediaRef
+	if filepath.Base(mediaRef) != mediaRef {
+		writeAPIError(w, http.StatusBadRequest, "invalid_media", "La referencia del medio no es válida.")
 		return
 	}
-	startSec, err1 := strconv.ParseFloat(startStr, 64)
-	endSec, err2 := strconv.ParseFloat(endStr, 64)
-	if err1 != nil || err2 != nil || endSec < startSec {
-		http.Error(w, "rango inválido", http.StatusBadRequest)
-		return
-	}
-	requestedOutput := strings.ToLower(strings.TrimSpace(r.Form.Get("output")))
-	if requestedOutput == "" {
-		requestedOutput = strings.ToLower(strings.TrimSpace(r.Form.Get("container")))
-	}
+
+	requestedOutput := request.Output
 	container := requestedOutput
 	inPath := ""
 	inputIsAudio := false
 	if validLocalMediaID(mediaRef) {
 		media, err := s.media.load(mediaRef)
 		if err != nil {
-			http.Error(w, "media no encontrado", http.StatusNotFound)
+			writeAPIError(w, http.StatusNotFound, "media_not_found", "El medio ya no está disponible.")
 			return
 		}
 		if requestedOutput == "" {
 			requestedOutput = "original"
 		}
 		if !media.supportsOutput(requestedOutput) {
-			http.Error(w, "formato de salida no disponible", http.StatusBadRequest)
+			writeAPIError(w, http.StatusBadRequest, "unsupported_output", "El formato de salida no está disponible para este medio.")
 			return
 		}
 		container = requestedOutput
 		if container == "original" {
 			container = media.Container
+		} else if container == "mp4-compatible" {
+			container = "mp4"
+			if normalizeVideoCodec(media.VideoCodec) != "h264" ||
+				(normalizeAudioCodec(media.AudioCodec) != "aac" && normalizeAudioCodec(media.AudioCodec) != codecNone) {
+				request.Precision = ExportPrecisionPrecise
+			}
 		}
 		inPath = s.media.storedPath(media)
 		inputIsAudio = media.MediaType == "audio"
@@ -1937,19 +1950,18 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 		inPath = filepath.Join(s.stagingRootPath(), mediaRef)
 		inputIsAudio = isAudioExt(strings.TrimPrefix(filepath.Ext(mediaRef), "."))
 	}
-	if !allowedTrimContainer(container) {
-		http.Error(w, "formato de salida no compatible", http.StatusBadRequest)
-		return
+	if request.Precision == ExportPrecisionPrecise && !inputIsAudio {
+		container = "mp4"
 	}
 	if _, err := os.Stat(inPath); err != nil {
-		http.Error(w, "media no encontrado", http.StatusNotFound)
+		writeAPIError(w, http.StatusNotFound, "media_not_found", "El medio ya no está disponible.")
 		return
 	}
 
 	tmpDir, err := os.MkdirTemp("", "mediaflow-trim-*")
 	if err != nil {
 		log.Printf("tmp dir error: %v", err)
-		http.Error(w, "no se pudo preparar recorte", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "export_setup_failed", "No se pudo preparar la exportación.")
 		return
 	}
 	defer os.RemoveAll(tmpDir)
@@ -1958,86 +1970,32 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 	outName := fmt.Sprintf("mediaflow-cut-%s.%s", ts, container)
 	outPath := filepath.Join(tmpDir, outName)
 
-	// Use -ss fast-seek before -i, -t for length; try stream copy
-	length := endSec - startSec
+	plan, err := buildNativeExportPlan(inPath, outPath, container, inputIsAudio, request)
+	if err != nil {
+		code, message := exportErrorDetails(err)
+		writeAPIError(w, http.StatusBadRequest, code, message)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
-	var args []string
-	switch strings.ToLower(container) {
-	case "mp3":
-		args = []string{
-			"-hide_banner", "-y",
-			"-ss", fmt.Sprintf("%.3f", startSec),
-			"-i", inPath,
-			"-t", fmt.Sprintf("%.3f", length),
-			"-vn",
-			"-acodec", "libmp3lame",
-			"-b:a", "192k",
-			outPath,
-		}
-	case "m4a":
-		args = []string{
-			"-hide_banner", "-y",
-			"-ss", fmt.Sprintf("%.3f", startSec),
-			"-i", inPath,
-			"-t", fmt.Sprintf("%.3f", length),
-			"-vn",
-			"-acodec", "aac",
-			"-b:a", "128k",
-			outPath,
-		}
-	case "opus":
-		args = []string{
-			"-hide_banner", "-y",
-			"-ss", fmt.Sprintf("%.3f", startSec),
-			"-i", inPath,
-			"-t", fmt.Sprintf("%.3f", length),
-			"-vn",
-			"-acodec", "libopus",
-			"-b:a", "128k",
-			outPath,
-		}
-	default:
-		args = []string{
-			"-hide_banner", "-y",
-			"-ss", fmt.Sprintf("%.3f", startSec),
-			"-i", inPath,
-			"-t", fmt.Sprintf("%.3f", length),
-			"-c", "copy",
-			outPath,
-		}
-		if inputIsAudio {
-			args = []string{
-				"-hide_banner", "-y",
-				"-ss", fmt.Sprintf("%.3f", startSec),
-				"-i", inPath,
-				"-t", fmt.Sprintf("%.3f", length),
-				"-vn",
-				"-acodec", "copy",
-				outPath,
-			}
-		}
-	}
-	log.Printf("/api/trim ffmpeg %v", args)
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	if stderr, err := cmd.StderrPipe(); err == nil {
-		go io.Copy(logWriter{"ffmpeg"}, stderr)
-	}
-	if err := cmd.Run(); err != nil {
-		log.Printf("ffmpeg trim error: %v", err)
-		http.Error(w, "falló el recorte", http.StatusBadRequest)
+	log.Printf("/api/trim operation=%s ffmpeg %v", plan.Operation, plan.Args)
+	if err := s.runNativeFFmpeg(ctx, plan.Args); err != nil {
+		log.Printf("ffmpeg export error operation=%s: %v", plan.Operation, err)
+		writeAPIError(w, http.StatusUnprocessableEntity, "processing_failed", "FFmpeg no pudo completar la exportación.")
 		return
 	}
 
 	f, err := os.Open(outPath)
 	if err != nil {
 		log.Printf("open trim output error: %v", err)
-		http.Error(w, "no se pudo abrir el archivo", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "output_unavailable", "La exportación terminó, pero no se pudo abrir el resultado.")
 		return
 	}
 	defer f.Close()
 
 	w.Header().Set("Content-Type", contentTypeFor(container))
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", outName))
+	w.Header().Set("X-MediaFlow-Operation", string(plan.Operation))
 	http.ServeContent(w, r, outName, time.Now(), f)
 }

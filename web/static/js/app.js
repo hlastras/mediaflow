@@ -25,11 +25,17 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
   let clientExportPolicyPromise = null;
+  let exportContractPromise = null;
   let clientExportPlanRequest = 0;
 
   function loadClientExportPolicy() {
-    if (!clientExportPolicyPromise) clientExportPolicyPromise = import('/static/js/client-export-policy.js?v=phase5-2');
+    if (!clientExportPolicyPromise) clientExportPolicyPromise = import('/static/js/client-export-policy.js?v=phase7-1');
     return clientExportPolicyPromise;
+  }
+
+  function loadExportContract() {
+    if (!exportContractPromise) exportContractPromise = import('/static/js/export-contract.js?v=phase7-1');
+    return exportContractPromise;
   }
 
   function clamp(value, min, max) {
@@ -877,18 +883,56 @@
 
   async function refreshClientExportPlan() {
     const settings = $('#clientExportSettings');
-    const active = state.processingMode === 'client' && Boolean(currentClientExportSelection());
+    const selection = currentClientExportSelection();
+    const clientActive = state.processingMode === 'client' && Boolean(selection);
+    const serverActive = state.processingMode === 'server'
+      && state.exportContext === 'trim'
+      && state.trim?.mediaType === 'video';
+    const active = clientActive || serverActive;
     settings?.classList.toggle('is-hidden', !active);
     if (!active) {
       state.clientExportPlan = null;
       return;
     }
+
+    const estimate = $('#clientExportEstimate');
+    const message = $('#clientExportMessage');
+    if (serverActive) {
+      state.clientExportPlan = null;
+      $('#precisionSelector')?.classList.remove('is-hidden');
+      $('#clientExportModeTitle').textContent = 'Tipo de corte';
+      $('#clientCapacityBadge').textContent = 'Procesamiento en servidor';
+      estimate?.classList.add('is-hidden');
+      const fastInput = $('input[name="exportPrecision"][value="fast"]');
+      const videoCodec = String(selection?.inputVideoCodec || '').toLowerCase();
+      const audioCodec = String(selection?.inputAudioCodec || '').toLowerCase();
+      const compatibleSource = (!videoCodec || videoCodec === 'h264')
+        && (!audioCodec || audioCodec === 'aac' || audioCodec === 'none');
+      const requiresCompatibleMP4 = selection?.output?.id === 'mp4-compatible';
+      const fastDisabled = requiresCompatibleMP4 && !compatibleSource;
+      fastInput?.toggleAttribute('disabled', fastDisabled);
+      $('[data-precision-option="fast"]')?.classList.toggle('is-disabled', fastDisabled);
+      if (fastDisabled && selectedExportPrecision() === 'fast') {
+        const precise = $('input[name="exportPrecision"][value="precise"]');
+        if (precise) precise.checked = true;
+        syncPrecisionUI();
+      }
+      if (message) {
+        message.textContent = selectedExportPrecision() === 'precise'
+          ? 'El servidor recodificará el vídeo a MP4 H.264/AAC para respetar exactamente el inicio del corte.'
+          : 'El servidor conservará los códecs y ajustará el inicio al fotograma clave más próximo cuando sea necesario.';
+        message.classList.remove('is-error');
+      }
+      $('#confirmExportBtn')?.removeAttribute('disabled');
+      return;
+    }
+
+    estimate?.classList.remove('is-hidden');
     const request = ++clientExportPlanRequest;
     try {
       const policy = await loadClientExportPolicy();
       let plan = await buildClientExportPlan();
       if (request !== clientExportPlanRequest || !plan) return;
-      const selection = currentClientExportSelection();
       const isVideo = selection?.mediaType === 'video';
       const precision = $('#precisionSelector');
       precision?.classList.toggle('is-hidden', !isVideo);
@@ -912,7 +956,6 @@
       $('#clientEstimateTime').textContent = policy.formatEstimateDuration(plan.estimatedSeconds);
       $('#clientEstimateSize').textContent = `≈ ${policy.formatEstimateBytes(plan.estimatedOutputBytes)}`;
       $('#clientEstimateMemory').textContent = `≈ ${policy.formatEstimateBytes(plan.estimatedMemoryBytes)}`;
-      const message = $('#clientExportMessage');
       const text = plan.blocked ? plan.reasons.join(' ') : plan.warning;
       if (message) {
         message.textContent = text;
@@ -930,8 +973,8 @@
   function localOutputOptions() {
     const media = state.localMedia;
     if (!media) return [];
-    const available = media.mediaType === 'video' && state.processingMode === 'client' && media.clientLocal
-      ? ['original', 'mp4-compatible']
+    const available = media.mediaType === 'video'
+      ? Array.from(new Set([...(media.availableOutputs || ['original']), 'mp4-compatible']))
       : media.availableOutputs;
     return available.map((output) => {
       const format = output === 'original' ? media.container : (output === 'mp4-compatible' ? 'mp4' : output);
@@ -1107,7 +1150,10 @@
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
     });
-    if (!response.ok) throw new Error((await response.text()) || 'No se pudo iniciar la descarga.');
+    if (!response.ok) {
+      const contract = await loadExportContract();
+      throw await contract.readAPIError(response, 'No se pudo iniciar la descarga.');
+    }
     const data = await response.json();
     if (!data?.id) throw new Error('El backend devolvió una respuesta inválida.');
     return data.id;
@@ -1116,7 +1162,10 @@
   async function pollJob(jobID, onUpdate) {
     while (true) {
       const response = await fetch(`/api/progress?id=${encodeURIComponent(jobID)}`, { headers: { Accept: 'application/json' } });
-      if (!response.ok) throw new Error('No se pudo consultar el progreso.');
+      if (!response.ok) {
+        const contract = await loadExportContract();
+        throw await contract.readAPIError(response, 'No se pudo consultar el progreso.');
+      }
       const job = await response.json();
       onUpdate?.(job);
       if (job.state === 'done') return job;
@@ -1239,7 +1288,7 @@
       if (plan.blocked) {
         throw Object.assign(new Error(plan.reasons.join(' ')), { code: 'capacity_exceeded' });
       }
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=phase5-2'));
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=phase7-1'));
       state.clientMediaProcessor = processor;
       if (cancelled) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
       const result = await processor.process({
@@ -1292,12 +1341,8 @@
   }
 
   async function remoteAPIError(response, fallback) {
-    try {
-      const payload = await response.json();
-      return payload?.message || fallback;
-    } catch (_) {
-      return fallback;
-    }
+    const contract = await loadExportContract();
+    return (await contract.readAPIError(response, fallback)).message;
   }
 
   async function pollRemoteMaterialization(jobID, signal, onUpdate) {
@@ -1478,7 +1523,7 @@
         throw Object.assign(new Error(actualPlan.reasons.join(' ')), { code: 'capacity_exceeded' });
       }
 
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=phase5-2'));
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=phase7-1'));
       state.clientMediaProcessor = processor;
       const result = await processor.process({
         input: primaryFile,
@@ -1527,7 +1572,7 @@
     }
   }
 
-  function confirmExport() {
+  async function confirmExport() {
     if (state.exportContext === 'trim') {
       const output = state.localMedia
         ? ($('#formatSelect')?.value || 'original')
@@ -1536,7 +1581,7 @@
         showToast(state.clientExportPlan.reasons?.[0] || 'Esta exportación supera la capacidad segura del dispositivo.', 'error');
         return;
       }
-      if (!state.trim?.submitTrim(output, { precision: selectedExportPrecision() })) return;
+      if (!await state.trim?.submitTrim(output, { precision: selectedExportPrecision() })) return;
       if (state.processingMode === 'client') return;
       closeModal();
       showToast('Preparando el recorte. La descarga comenzará al terminar.');
@@ -1797,7 +1842,10 @@
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
       });
-      if (!response.ok) throw new Error((await response.text()) || 'No se pudo preparar el medio.');
+      if (!response.ok) {
+        const contract = await loadExportContract();
+        throw await contract.readAPIError(response, 'No se pudo preparar el medio.');
+      }
       const { id } = await response.json();
       if (!id) throw new Error('El backend no devolvió un identificador de preparación.');
       const result = await pollJob(id, (job) => {
@@ -2422,7 +2470,7 @@
           ]);
           if (title) title.textContent = 'Uniendo vídeo y audio en este navegador…';
           if (message) message.textContent = 'La unión conserva los códecs originales y no recodifica el contenido.';
-          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js?v=phase5-2'));
+          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js?v=phase7-1'));
           state.clientMediaProcessor = previewProcessor;
           const result = await previewProcessor.process({
             input: videoFile,
@@ -2536,48 +2584,75 @@
       });
     });
 
-    function submitTrim(output = '', exportOptions = {}) {
-      if (state.processingMode === 'client') {
-        if (!(duration > 0 && selectionEnd > selectionStart)) {
-          showToast('No hay un rango de corte válido.', 'error');
-          return false;
-        }
-        const request = {
-          output: output || 'original',
+    async function submitTrim(output = '', exportOptions = {}) {
+      if (!(duration > 0 && selectionEnd > selectionStart)) {
+        showToast('No hay un rango de corte válido.', 'error');
+        return false;
+      }
+
+      const outputOption = output && typeof output === 'object' ? output : null;
+      const outputID = outputOption?.id || output || (isAudio ? 'original' : 'original');
+      const sourceKind = state.processingMode === 'client'
+        ? (state.clientLocalSession?.file ? 'local' : 'remote')
+        : (state.localMedia ? 'local' : 'staged');
+      const sourceRef = state.processingMode === 'client'
+        ? (state.clientLocalSession?.metadata?.originalName || remoteSource?.sourceId)
+        : (state.localMedia?.mediaId || media);
+      if (!sourceRef) {
+        showToast('La sesión del medio ya no está disponible. Vuelve a abrirlo desde la pantalla principal.', 'error');
+        return false;
+      }
+
+      let contract;
+      let request;
+      try {
+        contract = await loadExportContract();
+        request = contract.createExportRequest({
+          engine: state.processingMode,
+          mediaType: isAudio ? 'audio' : 'video',
+          sourceKind,
+          sourceRef,
+          outputID,
+          outputFormat: outputOption?.format || (state.localMedia?.container || (isAudio ? 'mp3' : 'mp4')),
           start: selectionStart,
           end: selectionEnd,
           duration,
-          precision: exportOptions.precision === 'precise' ? 'precise' : 'fast',
+          precision: exportOptions.precision,
+        });
+      } catch (error) {
+        showToast(error?.message || 'La solicitud de exportación no es válida.', 'error');
+        return false;
+      }
+
+      if (state.processingMode === 'client') {
+        const clientRequest = {
+          output: request.outputID,
+          start: request.start,
+          end: request.end,
+          duration: request.duration,
+          precision: request.precision,
         };
         if (state.clientLocalSession?.file) {
-          startClientTrimExport(request);
-        } else if (remoteSource && output?.id) {
-          startRemoteClientTrimExport(request);
+          startClientTrimExport(clientRequest);
+        } else if (remoteSource) {
+          const selected = remoteTrimOutputOptions().find((candidate) => candidate.id === request.outputID);
+          if (!selected) {
+            showToast('La calidad seleccionada ya no está disponible. Analiza de nuevo el enlace.', 'error');
+            return false;
+          }
+          startRemoteClientTrimExport({ ...clientRequest, output: selected });
         } else {
           showToast('La sesión remota o su catálogo de exportación ya no está disponible. Analiza de nuevo el enlace.', 'error');
           return false;
         }
         return true;
       }
-      if (!(duration > 0 && selectionEnd > selectionStart && media)) {
-        showToast('No hay un rango de corte válido.', 'error');
-        return false;
-      }
+
       const form = document.createElement('form');
       form.method = 'POST';
       form.action = '/api/trim';
       form.target = 'downloadFrame';
-      const values = {
-        start: selectionStart.toFixed(3),
-        end: selectionEnd.toFixed(3),
-      };
-      if (state.localMedia) {
-        values.media_id = state.localMedia.mediaId;
-        values.output = output || 'original';
-      } else {
-        values.media = media;
-        values.container = isAudio ? 'mp3' : 'mp4';
-      }
+      const values = contract.serverTrimFields(request);
       Object.entries(values).forEach(([name, value]) => {
         const input = document.createElement('input');
         input.type = 'hidden';
@@ -2594,6 +2669,7 @@
     state.trim = {
       submitTrim,
       isDirty: () => dirty,
+      mediaType: isAudio ? 'audio' : 'video',
       currentRange: () => ({
         start: Number.isFinite(selectionStart) ? selectionStart : 0,
         end: Number.isFinite(selectionEnd) ? selectionEnd : duration,

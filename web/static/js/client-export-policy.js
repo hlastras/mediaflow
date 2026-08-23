@@ -2,6 +2,10 @@ import {
   normalizeAudioCodec,
   normalizeVideoCodec,
 } from './media-capabilities.js';
+import {
+  EXPORT_OPERATIONS,
+  EXPORT_PRECISIONS,
+} from './export-contract.js';
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -124,7 +128,9 @@ export function formatEstimateDuration(seconds) {
 
 export function createClientExportPlan(options = {}) {
   const mediaType = options.mediaType === 'audio' ? 'audio' : 'video';
-  const requestedPrecision = options.precision === 'precise' ? 'precise' : 'fast';
+  const requestedPrecision = options.precision === EXPORT_PRECISIONS.PRECISE
+    ? EXPORT_PRECISIONS.PRECISE
+    : EXPORT_PRECISIONS.FAST;
   const inputVideoCodec = normalizeVideoCodec(options.inputVideoCodec);
   const inputAudioCodec = normalizeAudioCodec(options.inputAudioCodec);
   const inputContainer = normalizeFormat(options.inputContainer || '');
@@ -139,7 +145,7 @@ export function createClientExportPlan(options = {}) {
   const sourceIsCompatibleMP4 = inputVideoCodec === 'h264' && ['aac', 'none'].includes(inputAudioCodec);
   const originalOutput = requestedTarget === 'original';
 
-  let operation = 'fast-cut';
+  let operation = EXPORT_OPERATIONS.FAST_CUT;
   let category = 'copy';
   let precision = requestedPrecision;
   let fastAvailable = true;
@@ -147,23 +153,23 @@ export function createClientExportPlan(options = {}) {
   let warning = '';
 
   if (mediaType === 'audio') {
-    precision = 'fast';
+    precision = EXPORT_PRECISIONS.FAST;
     const canCopy = originalOutput || inputAudioCodec === targetAudioCodec;
     if (!canCopy) {
-      operation = 'audio-convert';
+      operation = EXPORT_OPERATIONS.AUDIO_CONVERT;
       category = 'audio';
       warning = `El audio se convertirá a ${targetFormat.toUpperCase()}; no se recodificará vídeo.`;
     }
-  } else if (originalOutput && requestedPrecision === 'fast') {
-    operation = 'fast-cut';
+  } else if (originalOutput && requestedPrecision === EXPORT_PRECISIONS.FAST) {
+    operation = EXPORT_OPERATIONS.FAST_CUT;
   } else {
     fastAvailable = sourceIsCompatibleMP4;
-    if (requestedPrecision === 'fast' && sourceIsCompatibleMP4) {
-      operation = 'fast-cut';
+    if (requestedPrecision === EXPORT_PRECISIONS.FAST && sourceIsCompatibleMP4) {
+      operation = EXPORT_OPERATIONS.FAST_CUT;
     } else {
-      precision = 'precise';
-      forcedPrecise = requestedPrecision === 'fast' && !sourceIsCompatibleMP4;
-      operation = sourceIsCompatibleMP4 ? 'exact-cut' : 'video-transcode';
+      precision = EXPORT_PRECISIONS.PRECISE;
+      forcedPrecise = requestedPrecision === EXPORT_PRECISIONS.FAST && !sourceIsCompatibleMP4;
+      operation = sourceIsCompatibleMP4 ? EXPORT_OPERATIONS.EXACT_CUT : EXPORT_OPERATIONS.VIDEO_TRANSCODE;
       category = 'video';
       warning = forcedPrecise
         ? 'La fuente no es MP4 H.264/AAC compatible: se recodificará para evitar un archivo que falle en otros dispositivos.'

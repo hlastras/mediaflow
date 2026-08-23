@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -94,7 +95,14 @@ func TestClientModeEnablesCrossOriginIsolationOnApplicationPages(t *testing.T) {
 }
 
 func TestClientModeRefusesNativeTrimFallback(t *testing.T) {
-	server := &Server{processingMode: ProcessingModeClient}
+	called := false
+	server := &Server{
+		processingMode: ProcessingModeClient,
+		nativeFFmpegRunner: func(context.Context, []string) error {
+			called = true
+			return nil
+		},
+	}
 	request := httptest.NewRequest(http.MethodPost, "/api/trim", nil)
 	response := httptest.NewRecorder()
 
@@ -105,6 +113,9 @@ func TestClientModeRefusesNativeTrimFallback(t *testing.T) {
 	}
 	if body := response.Body.String(); !strings.Contains(body, "client_processing_required") {
 		t.Fatalf("body = %q, want typed client-processing error", body)
+	}
+	if called {
+		t.Fatal("client mode invoked the native FFmpeg runner")
 	}
 }
 

@@ -20,9 +20,10 @@ evitar mezclar ambos motores silenciosamente. El modo activo se publica en
 `<html data-processing-mode="…">` y, en modo cliente, las páginas reciben las
 cabeceras COOP/COEP necesarias para `SharedArrayBuffer`.
 
-Las Fases 1 a 5 aportan la configuración, la política de capacidades, el motor
-WASM endurecido y los flujos local, de previsualización y de exportación remota. En modo `client`, un archivo
-local se inspecciona y permanece en la pestaña mediante una URL `blob:`: no se
+Las Fases 1 a 5 y la Fase 7 aportan la configuración, la política de
+capacidades, el motor WASM endurecido y los flujos local, de previsualización y
+de exportación remota. En modo `client`, un archivo local se inspecciona y
+permanece en la pestaña mediante una URL `blob:`: no se
 llama a `/api/upload`. El recorte rápido, la extracción/conversión de audio, el
 progreso, la cancelación y la descarga del resultado se ejecutan en el
 navegador. Al pulsar **Nuevo** se liberan el archivo, resultados y worker.
@@ -56,6 +57,13 @@ dispositivo con la RAM/hilos que publica el navegador y bloquea trabajos que
 superan sus límites conservadores. La recodificación de vídeo utiliza como
 máximo tres hilos; los recortes por copia y las conversiones de audio usan el
 núcleo monohilo para evitar el coste de memoria del núcleo multihilo.
+
+El modo servidor expone el mismo selector **Rápido/Preciso** en el editor. La
+ruta rápida conserva streams con FFmpeg nativo; la precisa recodifica a MP4
+H.264/AAC. Ambos motores comparten los nombres de operación, el contrato de
+rango/salida/precisión y los códigos de error. La diferencia intencionada es el
+transporte del progreso: WASM informa desde el navegador, mientras que
+`/api/trim` continúa siendo una descarga síncrona en modo servidor.
 
 El staging remoto se puede ajustar con estas variables:
 
