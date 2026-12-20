@@ -1,15 +1,15 @@
 # Registro de decisiones técnicas de MediaFlow
 
-**Última actualización:** 23/08/2026
+**Última actualización:** 20/12/2026
 **Alcance:** decisiones de producto, diseño y arquitectura que condicionan una
 refactorización aunque su motivación no sea evidente al leer solamente el
 código.
 
 ## 1. Cómo utilizar este documento
 
-Este registro complementa, pero no sustituye, el README, el plan de FFmpeg
-WASM ni los inventarios de pendientes. Su propósito es evitar que una futura
-“simplificación” reintroduzca problemas ya investigados.
+Este registro complementa el README y los documentos de arquitectura y
+compatibilidad. Explica las decisiones que evitan que una refactorización
+reintroduzca problemas ya investigados.
 
 Estados utilizados:
 
@@ -43,7 +43,7 @@ ser necesaria.
 | DT-013 | Vigente | Diferenciar exportación de vídeo rápida y precisa. |
 | DT-014 | Vigente | Usar sesiones y artefactos opacos, con TTL, cuota, cancelación y soporte `Range`. |
 | DT-015 | Vigente | Compartir el contrato de exportación entre motores, aunque su transporte de progreso sea distinto. |
-| DT-016 | Pendiente | Mantener subtítulos fuera del flujo principal hasta disponer de transcripción/traducción. |
+| DT-016 | Vigente | Subtítulos con transcripción/traducción por proxy, contrato temporal compartido y fuente empaquetada. |
 | DT-017 | Vigente | Evolucionar el backend hacia un monolito modular solo después de caracterizar todos los casos de uso. |
 | DT-018 | Vigente | Vídeo y waveform son dos vistas del mismo rango; cambiar de vista no cambia la salida. |
 
@@ -360,8 +360,7 @@ una mejora lineal y en pruebas largas podían empeorar estabilidad.
   `min(3, hardwareConcurrency - 1)` y como mínimo uno.
 - Copia/remux y conversión de audio usan el núcleo monohilo para evitar el coste
   fijo del núcleo multihilo.
-- El laboratorio permite escoger más hilos para benchmarking; esa amplitud no
-  cambia el límite conservador de producción.
+- El procesador aplica el máximo de tres hilos también en el laboratorio.
 - Las estimaciones de memoria y duración son guardas conservadoras, no promesas.
 
 ### DT-013 — Vídeo rápido frente a vídeo preciso
@@ -410,33 +409,50 @@ produciendo formatos y errores diferentes.
 
 **Decisión**
 
-- La UI crea una solicitud común con motor, tipo, fuente, rango, salida y
-  precisión.
-- Ambos motores comparten `fast-cut`, `exact-cut`, `audio-convert` y
-  `video-transcode`, además de códigos de error estables.
+- La UI crea una solicitud común con motor, tipo, fuente, rango, salida,
+  precisión y selección de subtítulos. La versión 2 del contrato admite
+  solicitudes de la versión 1 sin subtítulos.
+- Ambos motores comparten `fast-cut`, `exact-cut`, `audio-convert`,
+  `video-transcode` y `burn-subtitles`, además de códigos de error estables.
 - El adaptador cliente llama FFmpeg WASM; el adaptador servidor construye la
   operación nativa.
 - El progreso no se fuerza a ser idéntico: WASM lo publica localmente y
   `/api/trim` servidor sigue siendo síncrono hasta que se implemente un trabajo
   asíncrono nativo.
 
-### DT-016 — Subtítulos aplazados y fuente empaquetada
+### DT-016 — Subtítulos, contrato temporal y fuente empaquetada
 
 **Contexto**
 
-La UI de subtítulos existe, pero todavía no hay servicio de IA para
-transcripción y traducción. La prueba de concepto de quemado demostró además que
+El servicio de subtítulos se implementó el 12/10/2026 con Groq y OpenRouter,
+traducción SRT validada y quemado en ambos motores. La prueba de concepto demostró que
 depender de las fuentes instaladas en el sistema produce resultados diferentes
 o fallos.
 
 **Decisión**
 
-- La Fase 6 permanece aplazada y sus controles no simulan funcionalidad.
-- Cuando se active, preview y exportación deben usar un contrato de subtítulos
-  versionado respecto al rango.
-- El quemado con libass debe montar una fuente distribuida por MediaFlow; Noto
-  Sans es la fuente de referencia actual.
-- No depender de una fuente del sistema operativo del cliente.
+- Las claves y llamadas de IA permanecen en Go. En modo cliente solo se envía
+  al proveedor el audio del corte. FFmpeg y el resultado final permanecen en
+  la pestaña.
+- El editor consulta `/api/subtitle-capabilities` y gestiona la generación
+  y cancelación en `/api/subtitle-jobs`. La ruta `/api/subtitles/:id` sirve el
+  documento y `/api/subtitles/:id/content` devuelve el contenido en SRT o
+  WebVTT. El navegador obtiene el ASS desde
+  `/api/subtitle-render-plans` para usar el mismo diseño que el servidor.
+- El documento y el SRT usan milisegundos relativos al corte. La previsualización
+  y el WebVTT suman el inicio del corte una sola vez. Cada pista se valida
+  por su ID y revisión, el medio de origen, la pista de audio y el rango.
+- La traducción conserva índices y tiempos exactos. Si llega una respuesta
+  incompleta, se rechaza y el original permanece disponible.
+- Los nombres de hablantes se aplican al mostrar o exportar los subtítulos.
+  Editarlos conserva los identificadores y evita volver a llamar al proveedor.
+- El audio para IA conserva silencios/desfases iniciales mediante resampling,
+  en vez de mover la primera voz artificialmente al inicio del clip.
+- Dos idiomas se dibujan con un ASS de dos estilos en una sola recodificación.
+- Los SRT se entregan individualmente o junto al medio en ZIP. Un corte
+  de vídeo con SRT requiere precisión. El quemado fuerza MP4 H.264/AAC.
+- Ambos motores usan la fuente Noto Sans incluida en MediaFlow para que
+  libass pueda renderizar los subtítulos en equipos sin esa fuente instalada.
 
 ### DT-017 — Monolito modular antes que reescritura arquitectónica
 
@@ -489,17 +505,22 @@ audio» ni mutar `remoteSource.editMediaType`: eso cambiaría las opciones y el
 contrato de exportación. La waveform de un vídeo puede cargarse de forma
 diferida al abrir la vista Audio.
 
-## 4. Dirección de producto todavía no consolidada
+## 4. Trabajo pendiente y validación
 
-Estas ideas explican partes temporales de la UI, pero no deben tratarse todavía
-como invariantes implementadas:
-
-- La selección de calidad en la modal previa es temporal. La dirección deseada
-  es seleccionar la calidad final al exportar.
-- La Fase 6 añadirá transcripción, traducción, WebVTT/SRT y quemado solo cuando
-  exista el servicio correspondiente.
-- El progreso asíncrono del recorte servidor y los nombres finales sugeridos
-  continúan pendientes.
+- **Exportación en servidor.** Añadir progreso asíncrono a `/api/trim` y
+  unificar la cancelación y limpieza de descargas, recortes y subtítulos al
+  descartar una sesión. Conservar el rango y la salida elegida al reintentar.
+- **Interfaz.** Completar la selección de calidad final al exportar y sugerir
+  nombres basados en el título o archivo original. El nombre mostrado debe
+  coincidir con el de la descarga.
+- **Subtítulos.** Comprobar Groq, Scribe y el modelo de traducción elegido
+  con [la guía de pruebas](PRUEBAS_SUBTITULOS.md). Queda pendiente dividir
+  audios y traducciones largos. Hoy se rechazan si exceden los límites.
+- **FFmpeg WASM.** Probar archivos locales y remotos, pistas separadas,
+  peticiones `Range` y archivos grandes en Chrome/Edge, Firefox y Safari.
+  Incluir equipos con poca RAM y sin `SharedArrayBuffer`. Usar los resultados
+  para ajustar los límites de memoria y las estimaciones de tiempo.
+  Alinear el selector de hilos del laboratorio con el máximo efectivo de tres.
 
 ## 5. Archivos de regresión manual
 
@@ -543,10 +564,9 @@ exportación.
 ## 7. Documentación relacionada
 
 - `README.md`: configuración y comportamiento operativo actual.
-- `PLAN_PROCESAMIENTO_CLIENTE_FFMPEG_WASM.md`: fases y arquitectura del motor
-  cliente.
+- [PRUEBAS_SUBTITULOS.md](PRUEBAS_SUBTITULOS.md) recoge las pruebas con
+  proveedores reales y el manejo de diagnósticos privados.
 - `PENDIENTES_COMPATIBILIDAD_CODECS_PROCESAMIENTO.md`: incidente AV1 y matriz
   de códecs pendiente.
-- `PENDIENTES_FRONTEND_POR_BACKEND.md`: contratos y placeholders pendientes.
 - `PENDIENTES_ARQUITECTURA_BACKEND.md`: diagnóstico y dirección modular futura.
 - `THIRD_PARTY_NOTICES.md`: versiones y licencias del motor distribuido.

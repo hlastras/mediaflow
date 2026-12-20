@@ -1,5 +1,62 @@
 # MediaFlow
 
+## Arranque con Docker
+
+```bash
+cp .env.example .env
+# Completa las claves y el modelo de traducción en .env, si quieres usar IA.
+docker build -t mediaflow:local .
+docker run --rm --name mediaflow -p 127.0.0.1:8080:8080 --env-file .env mediaflow:local
+```
+
+Abre <http://localhost:8080>. No hace falta instalar Go, FFmpeg ni yt-dlp en el
+host. `.env` se excluye de Git y del contexto Docker; las claves solo se pasan
+al contenedor al arrancarlo. Para probar el otro motor, cambia
+`MEDIAFLOW_PROCESSING_MODE` entre `server` y `client` y recrea el contenedor.
+
+## Subtítulos
+
+En el editor, abre **CC Subtítulos**. Genera la transcripción del rango
+seleccionado con Groq, o elige OpenRouter/Scribe para identificar hablantes.
+Puedes traducir el SRT completo, ver el original y la traducción y descargar
+cada SRT individualmente. El modal de exportación permite descargar el medio
+con los SRT en un ZIP o quemar uno/dos idiomas, arriba/abajo, en MP4 H.264/AAC.
+El quemado respeta el motor configurado. Al cambiar rango o pista de audio,
+los resultados anteriores quedan desactualizados hasta regenerarlos.
+
+Al activar **Mostrar etiquetas de hablantes**, puedes asignar un nombre a cada
+ID (por ejemplo, `speaker_0` → `Ana`) en el formulario que aparece debajo. Los
+nombres se usan en el preview, los SRT y el vídeo quemado, tanto para el original
+como para su traducción. Un campo vacío conserva la etiqueta predeterminada.
+
+Las variables de IA son opcionales para el arranque:
+
+| Variable | Valor predeterminado / requisito |
+|---|---|
+| `GROQ_API_KEY` | Vacía; necesaria para Groq |
+| `OPENROUTER_API_KEY` | Vacía; necesaria para OpenRouter |
+| `MEDIAFLOW_GROQ_TRANSCRIPTION_MODEL` | `whisper-large-v3-turbo` |
+| `MEDIAFLOW_OPENROUTER_TRANSCRIPTION_MODEL` | `elevenlabs/scribe-v2` |
+| `MEDIAFLOW_OPENROUTER_TRANSLATION_MODEL` | Vacía; elige un modelo de texto para traducir |
+| `MEDIAFLOW_SUBTITLE_MAX_AUDIO_BYTES` | `24000000` bytes por audio preparado |
+| `MEDIAFLOW_SUBTITLE_MAX_JOBS` | `2` llamadas concurrentes |
+| `MEDIAFLOW_SUBTITLE_REQUEST_TIMEOUT` | `3m`, sin ampliar los límites del proveedor |
+| `MEDIAFLOW_SUBTITLE_TRANSLATION_MAX_OUTPUT_TOKENS` | Opcional; depende del modelo elegido |
+
+En modo cliente se envía al proxy de IA solo el audio preparado del fragmento;
+el vídeo local y el resultado final permanecen en el navegador. En servidor se
+extrae el audio con FFmpeg nativo. Las claves no llegan al frontend. La
+identificación de hablantes usa etiquetas neutrales, no nombres de personas.
+
+La traducción se valida antes de publicarse: mismos bloques, índices y tiempos.
+Esta versión hace una sola petición por SRT/audio, sin dividir trabajos largos;
+rechaza audio excesivo y respuestas incompletas/truncadas. El preview tiene
+precisión temporal del medio; al quemar, la aparición se cuantiza a los
+fotogramas disponibles. Los SRT separados no garantizan colocación visual en
+reproductores externos. Consulta [las decisiones de sincronización y exportación
+(DT-016)](DECISIONES_TECNICAS.md) y [la guía de pruebas con proveedores
+reales](PRUEBAS_SUBTITULOS.md).
+
 ## Documentación técnica
 
 Antes de modificar los flujos multimedia o emprender una refactorización,
@@ -28,11 +85,9 @@ evitar mezclar ambos motores silenciosamente. El modo activo se publica en
 `<html data-processing-mode="…">` y, en modo cliente, las páginas reciben las
 cabeceras COOP/COEP necesarias para `SharedArrayBuffer`.
 
-Las Fases 1 a 5 y la Fase 7 aportan la configuración, la política de
-capacidades, el motor WASM endurecido y los flujos local, de previsualización y
-de exportación remota. En modo `client`, un archivo local se inspecciona y
-permanece en la pestaña mediante una URL `blob:`: no se
-llama a `/api/upload`. El recorte rápido, la extracción/conversión de audio, el
+En modo `client`, el navegador inspecciona el archivo local y lo mantiene en
+la pestaña mediante una URL `blob:`. La aplicación omite `/api/upload`.
+El recorte rápido, la extracción/conversión de audio, el
 progreso, la cancelación y la descarga del resultado se ejecutan en el
 navegador. Al pulsar **Nuevo** se liberan el archivo, resultados y worker.
 
@@ -122,7 +177,7 @@ de audio (AAC, MP3, Opus o Vorbis), recodificación de vídeo (H.264, H.265,
 VP8 o VP9), subtítulos y cancelación, y exportar las métricas como JSON. El
 formulario filtra las combinaciones de audio incompatibles con MP4 o WebM.
 
-Consulta [el plan y su estado](PLAN_PROCESAMIENTO_CLIENTE_FFMPEG_WASM.md) y
+Consulta [la matriz de compatibilidad de códecs](PENDIENTES_COMPATIBILIDAD_CODECS_PROCESAMIENTO.md) y
 [los avisos de terceros](THIRD_PARTY_NOTICES.md) antes de activar este motor en
 producción. Los núcleos incluidos declaran licencia GPL-2.0-or-later.
 
