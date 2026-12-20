@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -20,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mediaflow/internal/subtitles"
 )
 
 type Server struct {
@@ -37,6 +40,7 @@ type Server struct {
 	ffmpegLab              bool
 	processingMode         ProcessingMode
 	stagingDir             string
+	subtitles              *subtitleService
 }
 
 func NewServer() *Server {
@@ -103,6 +107,10 @@ func NewServerWithConfig(config RuntimeConfig) *Server {
 	s.nativeFFmpegRunner = runNativeFFmpeg
 	s.ffmpegLab = envEnabled("MEDIAFLOW_FFMPEG_LAB")
 	s.processingMode = config.ProcessingMode
+	s.subtitles, err = newSubtitleService(s, config)
+	if err != nil {
+		panic(fmt.Sprintf("subtitle staging: %v", err))
+	}
 
 	s.routes()
 	return s
@@ -125,6 +133,7 @@ func (s *Server) runNativeFFmpeg(ctx context.Context, args []string) error {
 }
 
 func (s *Server) routes() {
+	s.registerSubtitleRoutes()
 	staticHandler := http.StripPrefix("/static/", s.staticFS)
 	s.mux.Handle("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setStaticAssetHeaders(w.Header(), r.URL.Path)
@@ -176,17 +185,18 @@ func isApplicationPage(path string) bool {
 }
 
 type pageData struct {
-	Title            string
-	MediaURL         string
-	IsAudio          bool
-	ClientLocal      bool
-	LocalMedia       *localMedia
-	RemoteSource     *remoteSourceManifest
-	RemoteJob        *jobStatus
-	MediaSize        string
-	AvailableOutputs string
-	FFmpegLab        bool
-	ProcessingMode   string
+	Title             string
+	MediaURL          string
+	IsAudio           bool
+	ClientLocal       bool
+	LocalMedia        *localMedia
+	RemoteSource      *remoteSourceManifest
+	RemoteJob         *jobStatus
+	MediaSize         string
+	AvailableOutputs  string
+	FFmpegLab         bool
+	ProcessingMode    string
+	SubtitleSourceRef string
 }
 
 func (s *Server) page(title string) pageData {
@@ -291,6 +301,13 @@ func (s *Server) handleTrim(w http.ResponseWriter, r *http.Request) {
 	data.LocalMedia = uploaded
 	data.RemoteSource = remoteSource
 	data.RemoteJob = remoteJob
+	if uploaded != nil {
+		data.SubtitleSourceRef = uploaded.MediaID
+	} else if !s.processingMode.UsesClient() && mediaRef != "" {
+		if ref, err := s.registerStagedSubtitleSource(mediaRef); err == nil {
+			data.SubtitleSourceRef = ref
+		}
+	}
 	if uploaded != nil {
 		data.MediaSize = uploaded.sizeLabel()
 		data.AvailableOutputs = uploaded.availableOutputsValue()
@@ -1990,14 +2007,83 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "media_not_found", "El medio ya no está disponible.")
 		return
 	}
+	var subtitleDocuments []subtitles.Document
+	var subtitleMetadata uploadedMediaProbe
+	activeSubtitles := request.Subtitles.Delivery == "burn" || request.Subtitles.Delivery == "sidecar"
+	if activeSubtitles {
+		if s.subtitles == nil {
+			writeAPIError(w, http.StatusServiceUnavailable, "subtitles_unavailable", "El servicio de subtítulos no está disponible.")
+			return
+		}
+		subtitleInput, err := s.resolveSubtitleInput(request.SubtitleSource)
+		if err != nil || filepath.Clean(subtitleInput) != filepath.Clean(inPath) {
+			writeAPIError(w, http.StatusBadRequest, "subtitle_source_mismatch", "Los subtítulos no pertenecen al medio que exportas.")
+			return
+		}
+		selected := subtitles.Range{StartMS: int64(math.Round(request.Start * 1000)), EndMS: int64(math.Round(request.End * 1000))}
+		if request.SubtitleRangeKey != subtitles.RangeKey(request.SubtitleSource, selected) {
+			writeAPIError(w, http.StatusConflict, "subtitle_range_mismatch", "Regenera los subtítulos para el rango seleccionado.")
+			return
+		}
+		subtitleDocuments, err = s.subtitles.validateSelection(request.Subtitles, request.SubtitleSource, selected)
+		if err != nil {
+			writeAPIError(w, http.StatusConflict, "invalid_subtitle_selection", "Los subtítulos han caducado o no corresponden al corte.")
+			return
+		}
+		probe := s.probeFile
+		if probe == nil {
+			probe = probeUploadedMedia
+		}
+		subtitleMetadata, err = probe(r.Context(), inPath, strings.TrimPrefix(filepath.Ext(inPath), "."))
+		if err != nil || request.End > subtitleMetadata.DurationSeconds+.05 {
+			writeAPIError(w, http.StatusBadRequest, "invalid_range", "No se puede aplicar ese rango al medio preparado.")
+			return
+		}
+		if inputIsAudio && request.Subtitles.Delivery == "burn" {
+			writeAPIError(w, http.StatusBadRequest, "subtitle_video_required", "Los subtítulos solo se pueden quemar en un vídeo.")
+			return
+		}
+		if !inputIsAudio && (request.Subtitles.Delivery == "burn" || request.Start > 0 || request.End < subtitleMetadata.DurationSeconds-.05) {
+			request.Precision = ExportPrecisionPrecise
+			container = "mp4"
+		}
+		if s.remote != nil {
+			estimate := int64(float64(subtitleMetadata.SizeBytes) * (request.End - request.Start) / max(.001, subtitleMetadata.DurationSeconds))
+			if err := s.remote.ensureCapacity(estimate); err != nil {
+				writeAPIError(w, http.StatusInsufficientStorage, "staging_quota_exceeded", "No hay espacio suficiente para preparar la exportación.")
+				return
+			}
+		}
+	}
 
-	tmpDir, err := os.MkdirTemp("", "mediaflow-trim-*")
+	temporaryRoot := ""
+	if activeSubtitles {
+		temporaryRoot = s.stagingRootPath()
+	}
+	tmpDir, err := os.MkdirTemp(temporaryRoot, "mediaflow-trim-*")
 	if err != nil {
 		log.Printf("tmp dir error: %v", err)
 		writeAPIError(w, http.StatusInternalServerError, "export_setup_failed", "No se pudo preparar la exportación.")
 		return
 	}
 	defer os.RemoveAll(tmpDir)
+	if request.Subtitles.Delivery == "burn" {
+		ass, err := subtitles.BuildASS(subtitleDocuments, request.Subtitles, subtitleMetadata.Width, subtitleMetadata.Height)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "invalid_subtitle_render_plan", "No se pudo preparar la colocación de los subtítulos.")
+			return
+		}
+		request.SubtitleASSPath = filepath.Join(tmpDir, "render.ass")
+		if err := os.WriteFile(request.SubtitleASSPath, []byte(ass), 0600); err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "export_setup_failed", "No se pudo preparar la exportación.")
+			return
+		}
+		request.SubtitleFontsDir, err = filepath.Abs(filepath.Join("web", "static", "vendor", "fonts", "notosans"))
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "export_setup_failed", "No se pudo resolver la fuente de subtítulos.")
+			return
+		}
+	}
 
 	ts := time.Now().Format("20060102-150405")
 	outName := fmt.Sprintf("mediaflow-cut-%s.%s", ts, container)
@@ -2018,6 +2104,30 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusUnprocessableEntity, "processing_failed", "FFmpeg no pudo completar la exportación.")
 		return
 	}
+	responseType := contentTypeFor(container)
+	if activeSubtitles && s.remote != nil {
+		info, err := os.Stat(outPath)
+		if err != nil || info.Size() > s.remote.maxArtifactSize {
+			writeAPIError(w, http.StatusInsufficientStorage, "staging_quota_exceeded", "El resultado supera el límite de almacenamiento.")
+			return
+		}
+	}
+	if request.Subtitles.Delivery == "sidecar" {
+		bundleName := safeExportStem(outName) + ".zip"
+		bundlePath := filepath.Join(tmpDir, bundleName)
+		if s.remote != nil {
+			info, err := os.Stat(outPath)
+			if err != nil || s.remote.ensureCapacity(info.Size()) != nil {
+				writeAPIError(w, http.StatusInsufficientStorage, "staging_quota_exceeded", "No hay espacio para empaquetar vídeo y subtítulos.")
+				return
+			}
+		}
+		if err := createSubtitleBundle(outPath, bundlePath, outName, subtitleDocuments, request.Subtitles.ShowSpeakerLabels, request.Subtitles.SpeakerNames); err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "export_bundle_failed", "No se pudo crear el ZIP con los subtítulos.")
+			return
+		}
+		outPath, outName, responseType = bundlePath, bundleName, "application/zip"
+	}
 
 	f, err := os.Open(outPath)
 	if err != nil {
@@ -2027,7 +2137,7 @@ func (s *Server) handleTrimCut(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	w.Header().Set("Content-Type", contentTypeFor(container))
+	w.Header().Set("Content-Type", responseType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", outName))
 	w.Header().Set("X-MediaFlow-Operation", string(plan.Operation))
 	http.ServeContent(w, r, outName, time.Now(), f)

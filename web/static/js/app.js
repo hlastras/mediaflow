@@ -19,6 +19,8 @@
     remotePreviewObjectURL: null,
     remoteAudioPreviewObjectURL: null,
     trim: null,
+    subtitles: null,
+    remotePreviewBusy: false,
     processingMode: document.documentElement.dataset.processingMode === 'client' ? 'client' : 'server',
   };
 
@@ -170,6 +172,9 @@
   }
 
   function releaseClientLocalSession() {
+    state.subtitles?.destroy();
+    state.subtitles = null;
+    state.remotePreviewBusy = false;
     state.clientExportController?.cancel?.();
     state.clientExportController = null;
     state.clientMediaProcessor?.dispose?.();
@@ -263,7 +268,7 @@
     });
     $('#confirmExportBtn')?.addEventListener('click', confirmExport);
     $('#retryExportBtn')?.addEventListener('click', () => {
-      if (state.processingMode === 'client' && state.clientExportController?.retry) {
+      if (state.clientExportController?.retry) {
         state.clientExportController.retry();
       } else if (state.exportContext === 'remote' && state.lastDownloadFields) {
         startRemoteExport(state.lastDownloadFields, state.lastDownloadOutput);
@@ -883,6 +888,7 @@
     return policy.createClientExportPlan({
       ...selection,
       precision: selectedExportPrecision(),
+      subtitles: state.exportContext === 'trim' ? state.subtitles?.selection() : undefined,
       capabilities: policy.detectClientDeviceCapabilities(),
       ...overrides,
     });
@@ -891,6 +897,15 @@
   async function refreshClientExportPlan() {
     const settings = $('#clientExportSettings');
     const selection = currentClientExportSelection();
+    state.subtitles?.sync();
+    const subtitleSelection = state.exportContext === 'trim' ? state.subtitles?.selection() : null;
+    const range = state.trim?.currentRange();
+    const subtitlePrecise = selection?.mediaType === 'video' && (subtitleSelection?.delivery === 'burn' || (subtitleSelection?.delivery === 'sidecar' && (range?.start > 0 || range?.end < range?.duration)));
+    if (subtitlePrecise) {
+      const precise = $('input[name="exportPrecision"][value="precise"]');
+      if (precise) precise.checked = true;
+      syncPrecisionUI();
+    }
     const clientActive = state.processingMode === 'client' && Boolean(selection);
     const serverActive = state.processingMode === 'server'
       && state.exportContext === 'trim'
@@ -916,7 +931,7 @@
       const compatibleSource = (!videoCodec || videoCodec === 'h264')
         && (!audioCodec || audioCodec === 'aac' || audioCodec === 'none');
       const requiresCompatibleMP4 = selection?.output?.id === 'mp4-compatible';
-      const fastDisabled = requiresCompatibleMP4 && !compatibleSource;
+      const fastDisabled = subtitlePrecise || (requiresCompatibleMP4 && !compatibleSource);
       fastInput?.toggleAttribute('disabled', fastDisabled);
       $('[data-precision-option="fast"]')?.classList.toggle('is-disabled', fastDisabled);
       if (fastDisabled && selectedExportPrecision() === 'fast') {
@@ -928,6 +943,7 @@
         message.textContent = selectedExportPrecision() === 'precise'
           ? 'El servidor recodificará el vídeo a MP4 H.264/AAC para respetar exactamente el inicio del corte.'
           : 'El servidor conservará los códecs y ajustará el inicio al fotograma clave más próximo cuando sea necesario.';
+        if (subtitlePrecise) message.textContent = subtitleSelection.delivery === 'burn' ? 'Los subtítulos se quemarán en MP4 H.264/AAC con corte preciso.' : 'El corte preciso mantiene sincronizados el vídeo y los SRT separados.';
         message.classList.remove('is-error');
       }
       $('#confirmExportBtn')?.removeAttribute('disabled');
@@ -948,7 +964,7 @@
       const fastInput = $('input[name="exportPrecision"][value="fast"]');
       const fastOption = $('[data-precision-option="fast"]');
       const originalOutput = selection?.output?.id === 'original';
-      const fastDisabled = isVideo && !plan.fastAvailable && !originalOutput;
+      const fastDisabled = subtitlePrecise || (isVideo && !plan.fastAvailable && !originalOutput);
       if (fastInput) fastInput.disabled = fastDisabled;
       fastOption?.classList.toggle('is-disabled', fastDisabled);
       if (fastDisabled && plan.precision !== 'fast') {
@@ -1145,6 +1161,8 @@
       $('#localSizeText').textContent = 'No disponible';
     }
     showModal($('#exportModal'));
+    state.subtitles?.sync();
+    if (remote) $('#exportSubtitleSettings')?.classList.add('is-hidden');
     refreshClientExportPlan();
   }
 
@@ -1219,6 +1237,7 @@
       $('#exportSuccessView')?.classList.remove('is-hidden');
       $('#exportModal')?.classList.remove('is-processing');
       $('#successFileName').textContent = job.fileName || `mediaflow.${outputFormat}`;
+      $('#exportSubtitleResultNote')?.classList.add('is-hidden');
       $('#saveFileBtn')?.focus();
     } catch (error) {
       $('#exportProgressView')?.classList.add('is-hidden');
@@ -1264,9 +1283,12 @@
 
     let processor = null;
     let cancelled = false;
+    const bundleAbort = new AbortController();
     const controller = {
+      signal: bundleAbort.signal,
       cancel() {
         cancelled = true;
+        bundleAbort.abort();
         processor?.cancel();
       },
       retry: () => startClientTrimExport(request),
@@ -1274,6 +1296,8 @@
     state.clientExportController = controller;
 
     const output = request.output || 'original';
+    const subtitleController = state.subtitles;
+    subtitleController?.sync();
 
     try {
       const policy = await loadClientExportPolicy();
@@ -1291,17 +1315,20 @@
         width: session.metadata.width,
         height: session.metadata.height,
         precision: request.precision,
+        subtitles: request.subtitles,
         capabilities: policy.detectClientDeviceCapabilities(),
       });
       if (plan.blocked) {
         throw Object.assign(new Error(plan.reasons.join(' ')), { code: 'capacity_exceeded' });
       }
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=preview-mux-1'));
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js'));
       state.clientMediaProcessor = processor;
       if (cancelled) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
-      const result = await processor.process({
+      let result = await processor.process({
         input: session.file,
         operation: plan.operation,
+        preserveClipTimeline: plan.preserveClipTimeline,
+        subtitleASS: request.subtitleASS,
         mode: plan.engineMode,
         requestedFormat: plan.requestedFormat,
         duration: request.duration,
@@ -1320,6 +1347,11 @@
         },
         onStatus: ({ phase, message }) => setClientExportPhase(phase, message),
       });
+      if (request.subtitles?.delivery === 'sidecar') {
+        setClientExportPhase('processing', 'Empaquetando el medio y los subtítulos…');
+        result = await subtitleController.bundleResult(result, request.subtitles, controller.signal);
+      }
+      if (cancelled) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
       const url = URL.createObjectURL(result.blob);
       state.pendingClientDownload = { url, fileName: result.fileName, blob: result.blob };
       state.clientExportController = null;
@@ -1331,6 +1363,8 @@
       $('#exportModal')?.classList.remove('is-processing');
       $('#cancelExportBtn')?.classList.add('is-hidden');
       $('#successFileName').textContent = result.fileName;
+      subtitleController?.sync();
+      $('#exportSubtitleResultNote')?.classList.toggle('is-hidden', !request.subtitles || request.subtitles.delivery === 'none');
       $('#saveFileBtn')?.focus();
     } catch (error) {
       const wasCancelled = cancelled || error?.code === 'cancelled';
@@ -1342,6 +1376,7 @@
       $('#exportErrorView')?.classList.remove('is-hidden');
       $('#exportModal')?.classList.remove('is-processing');
       $('#cancelExportBtn')?.classList.add('is-hidden');
+      subtitleController?.sync();
       $('#exportErrorText').textContent = wasCancelled
         ? 'La exportación se ha cancelado. El archivo original sigue en esta pestaña.'
         : (error?.message || 'No se pudo procesar el archivo en este navegador.');
@@ -1405,6 +1440,51 @@
     return new File([blob], `remote-${artifact.role}.${artifact.container}`, { type: artifact.mimeType || blob.type });
   }
 
+  async function prepareSubtitleAudio(snapshot, { signal, maxAudioBytes, onStatus }) {
+    let input = state.clientLocalSession?.file;
+    let processor = null;
+    let remoteJobID = '';
+    const source = state.remoteSource;
+    const cancel = () => {
+      processor?.cancel();
+      if (remoteJobID) fetch(`/api/jobs/${encodeURIComponent(remoteJobID)}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      if (!input && source?.sourceId) {
+        const audioOutput = (source.outputs || []).find((output) => output.kind === 'audio' && (output.trackKey || 'primary') === snapshot.source.audioTrackKey);
+        if (!audioOutput) throw new Error('No hay una pista de audio disponible para el idioma seleccionado.');
+        onStatus?.({ message: 'Preparando la pista de audio seleccionada…' });
+        const response = await fetch(`/api/sources/${encodeURIComponent(source.sourceId)}/materializations`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ purpose: 'export', optionId: audioOutput.id }), signal,
+        });
+        if (!response.ok) throw new Error(await remoteAPIError(response, 'No se pudo preparar la pista de audio.'));
+        let job = await response.json();
+        remoteJobID = job.id;
+        if (job.state !== 'done') job = await pollRemoteMaterialization(remoteJobID, signal, (progress) => onStatus?.({ message: progress.message || 'Preparando audio…' }));
+        const artifact = job.artifacts?.find((item) => item.role === 'audio' || item.role === 'media');
+        if (!artifact?.url) throw new Error('El servidor no devolvió la pista de audio.');
+        input = await fetchRemoteArtifact(artifact, signal, (loaded, total) => onStatus?.({ message: `Transfiriendo audio al navegador… ${total ? Math.round(loaded / total * 100) + ' %' : ''}` }));
+      }
+      if (!input) throw new Error('El audio del medio ya no está disponible.');
+      if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js'));
+      state.clientMediaProcessor = processor;
+      if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+      const range = snapshot.range;
+      const result = await processor.process({
+        input, operation: 'prepare-transcription-audio', mode: 'single',
+        start: range.startMs / 1000, end: range.endMs / 1000,
+        duration: state.trim?.currentRange()?.duration,
+        maxOutputBytes: maxAudioBytes, onStatus,
+      });
+      return result.blob;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
   async function startRemoteClientTrimExport(request) {
     const source = state.remoteSource;
     const output = request.output;
@@ -1443,6 +1523,8 @@
       retry: () => startRemoteClientTrimExport(request),
     };
     state.clientExportController = controller;
+    const subtitleController = state.subtitles;
+    subtitleController?.sync();
 
     try {
       const policy = await loadClientExportPolicy();
@@ -1459,6 +1541,7 @@
         selectedDuration: request.end - request.start,
         ...dimensions,
         precision: request.precision,
+        subtitles: request.subtitles,
         capabilities: policy.detectClientDeviceCapabilities(),
       });
       if (preflightPlan.blocked) {
@@ -1525,18 +1608,21 @@
         selectedDuration: request.end - request.start,
         ...dimensions,
         precision: request.precision,
+        subtitles: request.subtitles,
         capabilities: policy.detectClientDeviceCapabilities(),
       });
       if (actualPlan.blocked) {
         throw Object.assign(new Error(actualPlan.reasons.join(' ')), { code: 'capacity_exceeded' });
       }
 
-      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js?v=preview-mux-1'));
+      ({ mediaProcessor: processor } = await import('/static/js/media-processor.js'));
       state.clientMediaProcessor = processor;
-      const result = await processor.process({
+      let result = await processor.process({
         input: primaryFile,
         audioInput: separateAudioFile,
         operation: actualPlan.operation,
+        preserveClipTimeline: actualPlan.preserveClipTimeline,
+        subtitleASS: request.subtitleASS,
         mode: actualPlan.engineMode,
         requestedFormat: actualPlan.requestedFormat,
         duration: request.duration,
@@ -1555,6 +1641,11 @@
         },
         onStatus: ({ phase, message }) => setRemoteClientExportPhase(phase, message),
       });
+      if (request.subtitles?.delivery === 'sidecar') {
+        setRemoteClientExportPhase('process', 'Empaquetando el medio y los subtítulos…');
+        result = await subtitleController.bundleResult(result, request.subtitles, transferController.signal);
+      }
+      if (cancelled) throw Object.assign(new Error('La operación se ha cancelado.'), { code: 'cancelled' });
       const url = URL.createObjectURL(result.blob);
       state.pendingClientDownload = { url, fileName: result.fileName, blob: result.blob };
       state.clientExportController = null;
@@ -1566,6 +1657,8 @@
       $('#exportModal')?.classList.remove('is-processing');
       $('#cancelExportBtn')?.classList.add('is-hidden');
       $('#successFileName').textContent = result.fileName;
+      subtitleController?.sync();
+      $('#exportSubtitleResultNote')?.classList.toggle('is-hidden', !request.subtitles || request.subtitles.delivery === 'none');
       $('#saveFileBtn')?.focus();
     } catch (error) {
       const wasCancelled = cancelled || transferController.signal.aborted || error?.code === 'cancelled' || error?.name === 'AbortError';
@@ -1574,9 +1667,60 @@
       $('#exportErrorView')?.classList.remove('is-hidden');
       $('#exportModal')?.classList.remove('is-processing');
       $('#cancelExportBtn')?.classList.add('is-hidden');
+      subtitleController?.sync();
       $('#exportErrorText').textContent = wasCancelled
         ? 'La exportación se ha cancelado. La previsualización y el corte siguen disponibles.'
         : (error?.message || 'No se pudo procesar el medio remoto en este navegador.');
+    }
+  }
+
+  async function startServerSubtitleExport(request, fields) {
+    const controller = new AbortController();
+    const subtitleController = state.subtitles;
+    state.clientExportController = { cancel: () => controller.abort(), retry: () => startServerSubtitleExport(request, fields) };
+    releasePendingClientDownload();
+    $('#exportOptionsView')?.classList.add('is-hidden');
+    $('#exportErrorView')?.classList.add('is-hidden');
+    $('#exportSuccessView')?.classList.add('is-hidden');
+    $('#exportProgressView')?.classList.remove('is-hidden');
+    $('#exportModal')?.classList.add('is-processing');
+    $('#cancelExportBtn')?.classList.remove('is-hidden');
+    $('#downloadPhaseLabel').textContent = 'Preparando medio y subtítulos';
+    $('#processPhaseLabel').textContent = request.subtitles.delivery === 'burn' ? 'Quemando subtítulos en el servidor' : 'Empaquetando medio y SRT';
+    $('#exportProgressFill').style.width = '0%';
+    $('#exportProgressPercent').textContent = '…';
+    $('#progressFileName').textContent = request.subtitles.delivery === 'sidecar' ? 'mediaflow.zip' : 'mediaflow.mp4';
+    setClientExportPhase('processing');
+    subtitleController?.sync();
+    try {
+      const response = await fetch('/api/trim', {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(fields), signal: controller.signal,
+      });
+      if (!response.ok) {
+        const contract = await loadExportContract();
+        throw await contract.readAPIError(response, 'No se pudo exportar el medio con subtítulos.');
+      }
+      const disposition = response.headers.get('Content-Disposition') || '';
+      const matched = disposition.match(/filename="([^"\r\n]+)"/i) || disposition.match(/filename=([^;\s]+)/i);
+      const fileName = matched?.[1] || (request.subtitles.delivery === 'sidecar' ? 'mediaflow.zip' : 'mediaflow.mp4');
+      const blob = await response.blob();
+      if (controller.signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+      state.pendingClientDownload = { url: URL.createObjectURL(blob), fileName, blob };
+      state.clientExportController = null;
+      $('#successFileName').textContent = fileName;
+      $('#exportProgressView')?.classList.add('is-hidden');
+      $('#exportSuccessView')?.classList.remove('is-hidden');
+      $('#exportSubtitleResultNote')?.classList.remove('is-hidden');
+      $('#saveFileBtn')?.focus();
+    } catch (error) {
+      $('#exportProgressView')?.classList.add('is-hidden');
+      $('#exportErrorView')?.classList.remove('is-hidden');
+      $('#exportErrorText').textContent = controller.signal.aborted ? 'La exportación se ha cancelado.' : error.message;
+    } finally {
+      $('#exportModal')?.classList.remove('is-processing');
+      $('#cancelExportBtn')?.classList.add('is-hidden');
+      subtitleController?.sync();
     }
   }
 
@@ -1590,7 +1734,7 @@
         return;
       }
       if (!await state.trim?.submitTrim(output, { precision: selectedExportPrecision() })) return;
-      if (state.processingMode === 'client') return;
+      if (state.processingMode === 'client' || (state.subtitles && state.subtitles.selection().delivery !== 'none')) return;
       closeModal();
       showToast('Preparando el recorte. La descarga comenzará al terminar.');
       return;
@@ -1965,6 +2109,13 @@
     document.body.addEventListener('htmx:responseError', (event) => {
       if (isFormatsRequest(event)) showURLError();
     });
+    document.body.addEventListener('htmx:beforeCleanupElement', (event) => {
+      if (event.detail?.elt === $('#trimWorkspace')) {
+        state.subtitles?.destroy();
+        state.subtitles = null;
+        state.trim = null;
+      }
+    });
     document.body.addEventListener('htmx:afterSwap', () => initializePage());
   }
 
@@ -2259,6 +2410,7 @@
       }
       dirty ||= markDirty;
       updateSelectionUI();
+      state.subtitles?.sync();
     }
 
     function playMediaElementRange(start, end) {
@@ -2743,6 +2895,7 @@
         updateSelectionUI();
         updatePlaybackUI();
       }
+      state.subtitles?.sync();
     }
 
     $$('#mediaViewToggle [data-media-view]').forEach((button) => {
@@ -2768,6 +2921,8 @@
         }
         return;
       }
+      state.remotePreviewBusy = true;
+      state.subtitles?.sync();
       const status = $('#remotePreviewStatus');
       const title = $('#remotePreviewTitle');
       const message = $('#remotePreviewMessage');
@@ -2833,7 +2988,7 @@
           useRemoteAudioFile(audioFile);
           if (title) title.textContent = 'Uniendo vídeo y audio en este navegador…';
           if (message) message.textContent = 'La unión conserva los códecs originales y no recodifica el contenido.';
-          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js?v=preview-mux-1'));
+          ({ mediaProcessor: previewProcessor } = await import('/static/js/media-processor.js'));
           state.clientMediaProcessor = previewProcessor;
           const result = await previewProcessor.process({
             input: videoFile,
@@ -2871,6 +3026,9 @@
         if (title) title.textContent = 'No se pudo preparar la previsualización';
         if (message) message.textContent = error.message || 'Vuelve a analizar el enlace para reintentar.';
         if (cancel) cancel.classList.add('is-hidden');
+      } finally {
+        state.remotePreviewBusy = false;
+        state.subtitles?.sync();
       }
     }
 
@@ -2990,7 +3148,11 @@
 
       let contract;
       let request;
+      let subtitleOptions = {};
       try {
+        if (state.subtitles?.isBusy() || state.remotePreviewBusy) throw new Error('Espera a que termine la preparación del medio o de los subtítulos.');
+        const dimensions = parseDimensions(outputOption?.resolution, state.localMedia?.width || remoteSource?.width || player.videoWidth, state.localMedia?.height || remoteSource?.height || player.videoHeight);
+        subtitleOptions = await state.subtitles?.prepareExport(dimensions) || {};
         contract = await loadExportContract();
         request = contract.createExportRequest({
           engine: state.processingMode,
@@ -3003,6 +3165,7 @@
           end: selectionEnd,
           duration,
           precision: exportOptions.precision,
+          ...subtitleOptions,
         });
       } catch (error) {
         showToast(error?.message || 'La solicitud de exportación no es válida.', 'error');
@@ -3016,11 +3179,12 @@
           end: request.end,
           duration: request.duration,
           precision: request.precision,
+          ...subtitleOptions,
         };
         if (state.clientLocalSession?.file) {
           startClientTrimExport(clientRequest);
         } else if (remoteSource) {
-          const selected = remoteTrimOutputOptions().find((candidate) => candidate.id === request.outputID);
+          const selected = remoteTrimOutputOptions().find((candidate) => candidate.id === (outputOption?.id || request.outputID));
           if (!selected) {
             showToast('La calidad seleccionada ya no está disponible. Analiza de nuevo el enlace.', 'error');
             return false;
@@ -3033,11 +3197,15 @@
         return true;
       }
 
+      const values = contract.serverTrimFields(request);
+      if (request.subtitles?.delivery && request.subtitles.delivery !== 'none') {
+        startServerSubtitleExport(request, values);
+        return true;
+      }
       const form = document.createElement('form');
       form.method = 'POST';
       form.action = '/api/trim';
       form.target = 'downloadFrame';
-      const values = contract.serverTrimFields(request);
       Object.entries(values).forEach(([name, value]) => {
         const input = document.createElement('input');
         input.type = 'hidden';
@@ -3053,7 +3221,7 @@
 
     state.trim = {
       submitTrim,
-      isDirty: () => dirty,
+      isDirty: () => dirty || Boolean(state.subtitles?.hasResults()),
       mediaType: isAudio ? 'audio' : 'video',
       currentRange: () => ({
         start: Number.isFinite(selectionStart) ? selectionStart : 0,
@@ -3065,6 +3233,32 @@
       }),
     };
     $('#finishFromTrimBtn').addEventListener('click', () => openExport('trim'));
+    if (clientSession && !clientSession.subtitleSourceRef) clientSession.subtitleSourceRef = crypto.randomUUID();
+    const subtitleSnapshot = () => {
+      const range = state.trim?.currentRange();
+      const selectedOutput = remoteSource ? selectedRemoteTrimOutput() : null;
+      const ref = clientSession?.subtitleSourceRef || remoteSource?.sourceId || state.localMedia?.mediaId || workspace.dataset.subtitleSourceRef;
+      return {
+        source: { kind: clientSession ? 'local' : remoteSource ? 'remote' : state.localMedia ? 'local' : 'staged', ref: ref || '', audioTrackKey: selectedOutput?.trackKey || 'primary' },
+        range: { startMs: Math.round((range?.start || 0) * 1000), endMs: Math.round((range?.end || 0) * 1000) },
+        mediaType: isAudio ? 'audio' : 'video',
+        hasAudio: remoteSource
+          ? (remoteSource.outputs || []).some((output) => output.kind === 'audio' && (output.trackKey || 'primary') === (selectedOutput?.trackKey || 'primary'))
+          : state.localMedia?.audioCodec !== 'none',
+      };
+    };
+    import('/static/js/subtitle-controller.js?v=subtitles-1').then(({ createSubtitleController }) => {
+      if (!workspace.isConnected) return;
+      state.subtitles?.destroy();
+      state.subtitles = createSubtitleController({
+        workspace, player, getSnapshot: subtitleSnapshot,
+        prepareAudio: prepareSubtitleAudio,
+        isMediaBusy: () => state.remotePreviewBusy || Boolean($('#exportModal')?.classList.contains('is-processing')),
+        onChange: () => refreshClientExportPlan(),
+        onMessage: (message) => showToast(message, 'error'),
+      });
+    }).catch((error) => showToast(error.message, 'error'));
+
 
     function toggleSubtitlePanel(force) {
       const panel = $('#subtitlePanel');
@@ -3091,6 +3285,7 @@
       else waveform?.reset();
       updateSelectionUI();
       updatePlaybackUI();
+      state.subtitles?.sync();
     });
     if (player.readyState >= 1) player.dispatchEvent(new Event('loadedmetadata'));
     hydrateRemotePreview();

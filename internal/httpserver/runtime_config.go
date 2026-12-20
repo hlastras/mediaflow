@@ -29,24 +29,38 @@ const (
 )
 
 type RuntimeConfig struct {
-	ProcessingMode         ProcessingMode
-	StagingDir             string
-	RemoteTTL              time.Duration
-	StagingMaxBytes        int64
-	RemoteArtifactMaxBytes int64
-	RemoteMaxJobs          int
-	RemoteCleanupInterval  time.Duration
+	ProcessingMode                     ProcessingMode
+	StagingDir                         string
+	RemoteTTL                          time.Duration
+	StagingMaxBytes                    int64
+	RemoteArtifactMaxBytes             int64
+	RemoteMaxJobs                      int
+	RemoteCleanupInterval              time.Duration
+	GroqAPIKey                         string `json:"-"`
+	OpenRouterAPIKey                   string `json:"-"`
+	GroqTranscriptionModel             string
+	OpenRouterTranscriptionModel       string
+	OpenRouterTranslationModel         string
+	SubtitleMaxAudioBytes              int64
+	SubtitleMaxJobs                    int
+	SubtitleRequestTimeout             time.Duration
+	SubtitleTranslationMaxOutputTokens int
 }
 
 func DefaultRuntimeConfig() RuntimeConfig {
 	return RuntimeConfig{
-		ProcessingMode:         ProcessingModeServer,
-		StagingDir:             stagingRoot(),
-		RemoteTTL:              remoteTTLDefault,
-		StagingMaxBytes:        stagingMaxBytesDefault,
-		RemoteArtifactMaxBytes: artifactMaxBytesDefault,
-		RemoteMaxJobs:          remoteMaxJobsDefault,
-		RemoteCleanupInterval:  remoteCleanupDefault,
+		ProcessingMode:               ProcessingModeServer,
+		StagingDir:                   stagingRoot(),
+		RemoteTTL:                    remoteTTLDefault,
+		StagingMaxBytes:              stagingMaxBytesDefault,
+		RemoteArtifactMaxBytes:       artifactMaxBytesDefault,
+		RemoteMaxJobs:                remoteMaxJobsDefault,
+		RemoteCleanupInterval:        remoteCleanupDefault,
+		GroqTranscriptionModel:       "whisper-large-v3-turbo",
+		OpenRouterTranscriptionModel: "elevenlabs/scribe-v2",
+		SubtitleMaxAudioBytes:        24000000,
+		SubtitleMaxJobs:              2,
+		SubtitleRequestTimeout:       3 * time.Minute,
 	}
 }
 
@@ -89,6 +103,38 @@ func LoadRuntimeConfigFromEnv() (RuntimeConfig, error) {
 	}
 	if config.RemoteArtifactMaxBytes > config.StagingMaxBytes {
 		return RuntimeConfig{}, fmt.Errorf("MEDIAFLOW_REMOTE_ARTIFACT_MAX_BYTES no puede superar MEDIAFLOW_STAGING_MAX_BYTES")
+	}
+	config.GroqAPIKey = strings.TrimSpace(os.Getenv("GROQ_API_KEY"))
+	config.OpenRouterAPIKey = strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
+	for name, target := range map[string]*string{
+		"MEDIAFLOW_GROQ_TRANSCRIPTION_MODEL":       &config.GroqTranscriptionModel,
+		"MEDIAFLOW_OPENROUTER_TRANSCRIPTION_MODEL": &config.OpenRouterTranscriptionModel,
+		"MEDIAFLOW_OPENROUTER_TRANSLATION_MODEL":   &config.OpenRouterTranslationModel,
+	} {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			*target = value
+		}
+	}
+	if err := loadPositiveInt64Env("MEDIAFLOW_SUBTITLE_MAX_AUDIO_BYTES", &config.SubtitleMaxAudioBytes); err != nil {
+		return RuntimeConfig{}, err
+	}
+	if config.SubtitleMaxAudioBytes > 24000000 {
+		return RuntimeConfig{}, fmt.Errorf("MEDIAFLOW_SUBTITLE_MAX_AUDIO_BYTES no puede superar 24000000 en la integración multipart")
+	}
+	if err := loadDurationEnv("MEDIAFLOW_SUBTITLE_REQUEST_TIMEOUT", &config.SubtitleRequestTimeout); err != nil {
+		return RuntimeConfig{}, err
+	}
+	for name, target := range map[string]*int{
+		"MEDIAFLOW_SUBTITLE_MAX_JOBS":                      &config.SubtitleMaxJobs,
+		"MEDIAFLOW_SUBTITLE_TRANSLATION_MAX_OUTPUT_TOKENS": &config.SubtitleTranslationMaxOutputTokens,
+	} {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			parsed, err := strconv.Atoi(value)
+			if err != nil || parsed <= 0 {
+				return RuntimeConfig{}, fmt.Errorf("%s debe ser un entero positivo", name)
+			}
+			*target = parsed
+		}
 	}
 	return config, nil
 }

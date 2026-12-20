@@ -4,3 +4,7 @@ output_cli.txt
 output_web.txt
 mediaflow
 tunnel.txt
+.env
+.env.*
+!.env.example
+diagnosticos-subtitulos/

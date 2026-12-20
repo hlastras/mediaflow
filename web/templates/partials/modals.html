@@ -52,6 +52,15 @@
         <p class="client-export-message" id="clientExportMessage" role="status"></p>
       </section>
 
+      <section class="export-subtitle-settings is-hidden" id="exportSubtitleSettings" aria-labelledby="exportSubtitleTitle">
+        <strong id="exportSubtitleTitle">Subtítulos</strong>
+        <label class="subtitle-field" for="exportSubtitleDelivery">Entrega<select id="exportSubtitleDelivery"><option value="none">Sin subtítulos</option><option value="sidecar">Medio y SRT separados (ZIP)</option><option value="burn">Quemados en el vídeo</option></select></label>
+        <div class="subtitle-export-layout">
+          <label class="subtitle-field" for="exportSubtitleTracks">Pistas<select id="exportSubtitleTracks"><option value="original">Original</option><option value="translated">Traducción</option><option value="both">Original y traducción</option></select></label>
+          <label class="subtitle-field" for="exportSubtitlePosition">Posición del original<select id="exportSubtitlePosition"><option value="bottom">Abajo · traducción arriba</option><option value="top">Arriba · traducción abajo</option></select></label>
+        </div>
+        <p class="panel-help" id="exportSubtitleNote"></p>
+      </section>
       <button class="advanced-toggle" id="advancedToggle" type="button" aria-expanded="false">
         <span>Opciones avanzadas</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
@@ -86,6 +95,7 @@
       <div class="result-icon success"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg></div>
       <h3>Tu archivo está listo</h3>
       <p class="mono" id="successFileName">mediaflow.mp4</p>
+      <p class="panel-help is-hidden" id="exportSubtitleResultNote">También puedes descargar cada SRT desde el panel de subtítulos.</p>
       <div class="result-actions"><button class="btn primary" id="saveFileBtn" type="button">Guardar archivo</button><button class="btn ghost" type="button" data-close-modal>Cerrar</button></div>
     </div>
 

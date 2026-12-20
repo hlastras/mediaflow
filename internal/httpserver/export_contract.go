@@ -1,11 +1,14 @@
 package httpserver
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+
+	"mediaflow/internal/subtitles"
 )
 
 // ExportOperation is the shared vocabulary used by the native and browser
@@ -13,10 +16,11 @@ import (
 type ExportOperation string
 
 const (
-	ExportOperationFastCut      ExportOperation = "fast-cut"
-	ExportOperationExactCut     ExportOperation = "exact-cut"
-	ExportOperationAudioConvert ExportOperation = "audio-convert"
-	ExportOperationTranscode    ExportOperation = "video-transcode"
+	ExportOperationFastCut       ExportOperation = "fast-cut"
+	ExportOperationExactCut      ExportOperation = "exact-cut"
+	ExportOperationAudioConvert  ExportOperation = "audio-convert"
+	ExportOperationTranscode     ExportOperation = "video-transcode"
+	ExportOperationBurnSubtitles ExportOperation = "burn-subtitles"
 )
 
 type ExportPrecision string
@@ -27,11 +31,16 @@ const (
 )
 
 type trimExportRequest struct {
-	MediaRef  string
-	Output    string
-	Start     float64
-	End       float64
-	Precision ExportPrecision
+	MediaRef         string
+	Output           string
+	Start            float64
+	End              float64
+	Precision        ExportPrecision
+	Subtitles        subtitles.Selection
+	SubtitleSource   subtitles.Source
+	SubtitleRangeKey string
+	SubtitleASSPath  string
+	SubtitleFontsDir string
 }
 
 type nativeExportPlan struct {
@@ -90,13 +99,28 @@ func parseTrimExportRequest(values map[string][]string) (trimExportRequest, erro
 		output = strings.ToLower(first("container"))
 	}
 
-	return trimExportRequest{
+	request := trimExportRequest{
 		MediaRef:  mediaRef,
 		Output:    output,
 		Start:     start,
 		End:       end,
 		Precision: precision,
-	}, nil
+	}
+	if raw := first("subtitles"); raw != "" {
+		if len(raw) > 65536 || json.Unmarshal([]byte(raw), &request.Subtitles) != nil || subtitles.ValidateSelection(request.Subtitles) != nil {
+			return trimExportRequest{}, newExportRequestError("invalid_subtitle_selection", "La selección de subtítulos no es válida.")
+		}
+	}
+	if request.Subtitles.Delivery == "burn" || request.Subtitles.Delivery == "sidecar" {
+		if json.Unmarshal([]byte(first("source")), &request.SubtitleSource) != nil || request.SubtitleSource.Ref == "" {
+			return trimExportRequest{}, newExportRequestError("subtitle_source_required", "Los subtítulos deben pertenecer al medio que exportas.")
+		}
+		request.SubtitleRangeKey = first("range_key")
+		if request.SubtitleRangeKey == "" {
+			return trimExportRequest{}, newExportRequestError("subtitle_range_required", "Regenera los subtítulos para el rango seleccionado.")
+		}
+	}
+	return request, nil
 }
 
 func buildNativeExportPlan(inputPath, outputPath, container string, inputIsAudio bool, request trimExportRequest) (nativeExportPlan, error) {
@@ -111,6 +135,14 @@ func buildNativeExportPlan(inputPath, outputPath, container string, inputIsAudio
 	start := fmt.Sprintf("%.3f", request.Start)
 	duration := fmt.Sprintf("%.3f", request.End-request.Start)
 	fastInput := []string{"-hide_banner", "-y", "-ss", start, "-i", inputPath, "-t", duration}
+	if request.Subtitles.Delivery == "burn" {
+		if inputIsAudio || container != "mp4" || request.SubtitleASSPath == "" || request.SubtitleFontsDir == "" {
+			return nativeExportPlan{}, newExportRequestError("invalid_subtitle_render_plan", "El quemado de subtítulos necesita vídeo MP4 y un plan validado.")
+		}
+		filter := "subtitles=filename='" + escapeFFmpegFilterPath(request.SubtitleASSPath) + "':fontsdir='" + escapeFFmpegFilterPath(request.SubtitleFontsDir) + "'"
+		args := append(fastInput, "-map", "0:v:0", "-map", "0:a:0?", "-vf", filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-enc_time_base:v", "1:1000", "-vsync", "0", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", outputPath)
+		return nativeExportPlan{ExportOperationBurnSubtitles, container, args}, nil
+	}
 
 	if inputIsAudio {
 		// Audio packet boundaries are commonly tens of milliseconds apart. Always
@@ -158,6 +190,9 @@ func buildNativeExportPlan(inputPath, outputPath, container string, inputIsAudio
 			"-c:a", "aac", "-b:a", "160k",
 			"-movflags", "+faststart",
 			outputPath,
+		}
+		if request.Subtitles.Delivery == "sidecar" {
+			args = append(args[:len(args)-1], "-enc_time_base:v", "1:1000", "-vsync", "0", outputPath)
 		}
 		return nativeExportPlan{ExportOperationExactCut, container, args}, nil
 	}

@@ -2,6 +2,10 @@
 .gitignore
 .agents
 .codex
+.env
+.env.*
+!.env.example
+diagnosticos-subtitulos
 
 discard
 mediaflow

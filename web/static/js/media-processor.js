@@ -1,12 +1,12 @@
-import { FFmpeg } from '/static/vendor/ffmpeg/ffmpeg-0.12.15-mf1/index.js';
+import { FFmpeg } from '../vendor/ffmpeg/ffmpeg-0.12.15-mf1/index.js';
 import {
   CLIENT_MEDIA_CAPABILITIES,
   evaluateClientMediaInput,
-} from '/static/js/media-capabilities.js';
-import { EXPORT_OPERATIONS } from '/static/js/export-contract.js';
-import { createLimitedFFmpegLogger } from '/static/js/ffmpeg-log.js';
+} from './media-capabilities.js';
+import { EXPORT_OPERATIONS } from './export-contract.js';
+import { createLimitedFFmpegLogger } from './ffmpeg-log.js';
 
-export { createLimitedFFmpegLogger } from '/static/js/ffmpeg-log.js';
+export { createLimitedFFmpegLogger } from './ffmpeg-log.js';
 
 const CORE_VERSION = '0.12.10';
 const WRAPPER_VERSION = '0.12.15';
@@ -18,6 +18,7 @@ const LOAD_TIMEOUT_MS = 120000;
 const DEFAULT_VIDEO_ENCODER_THREADS = 3;
 const MAX_VIDEO_ENCODER_THREADS = 3;
 const PREVIEW_MUX_OPERATION = 'preview-mux';
+export const MAX_TRANSCRIPTION_AUDIO_BYTES = 24_000_000;
 
 const MIME_TYPES = {
   ogg: 'audio/ogg',
@@ -100,14 +101,16 @@ function outputDetails(operation, input, requestedFormat, videoCodec, audioCodec
       const mimeType = extension === 'webm' ? 'audio/webm' : MIME_TYPES[extension];
       return { extension, mimeType: mimeType || MIME_TYPES[audio.extension] };
     }
+    case EXPORT_OPERATIONS.PREPARE_TRANSCRIPTION_AUDIO:
     case 'audio-mp3':
       return { extension: 'mp3', mimeType: MIME_TYPES.mp3 };
     case 'audio-m4a':
       return { extension: 'm4a', mimeType: MIME_TYPES.m4a };
     case 'audio-opus':
       return { extension: 'opus', mimeType: MIME_TYPES.opus };
+    case EXPORT_OPERATIONS.BURN_SUBTITLES:
+      return { extension: 'mp4', mimeType: MIME_TYPES.mp4 };
     case EXPORT_OPERATIONS.EXACT_CUT:
-    case 'burn-subtitles':
     case 'h264-sample':
     case EXPORT_OPERATIONS.VIDEO_TRANSCODE: {
       const video = codecConfig(VIDEO_CODECS, videoCodec, 'h264', 'vídeo');
@@ -126,7 +129,7 @@ function outputDetails(operation, input, requestedFormat, videoCodec, audioCodec
   }
 }
 
-function operationArgs({
+export function buildMediaOperationArgs({
   operation,
   inputPath,
   audioInputPath,
@@ -134,6 +137,8 @@ function operationArgs({
   start,
   end,
   subtitlePath,
+  subtitleFormat = 'ass',
+  preserveClipTimeline = false,
   fontsDir,
   videoThreads,
   videoCodec,
@@ -148,9 +153,10 @@ function operationArgs({
     1,
     MAX_VIDEO_ENCODER_THREADS
   );
-  const video = codecConfig(VIDEO_CODECS, videoCodec, 'h264', 'vídeo');
-  const audio = codecConfig(AUDIO_CODECS, audioCodec, video.extension === 'webm' ? 'opus' : 'aac', 'audio');
-  const videoOperation = [EXPORT_OPERATIONS.EXACT_CUT, 'h264-sample', EXPORT_OPERATIONS.VIDEO_TRANSCODE, 'burn-subtitles'].includes(operation);
+  const burnsSubtitles = operation === EXPORT_OPERATIONS.BURN_SUBTITLES;
+  const video = codecConfig(VIDEO_CODECS, burnsSubtitles ? 'h264' : videoCodec, 'h264', 'vídeo');
+  const audio = codecConfig(AUDIO_CODECS, burnsSubtitles ? 'aac' : audioCodec, video.extension === 'webm' ? 'opus' : 'aac', 'audio');
+  const videoOperation = [EXPORT_OPERATIONS.EXACT_CUT, 'h264-sample', EXPORT_OPERATIONS.VIDEO_TRANSCODE, EXPORT_OPERATIONS.BURN_SUBTITLES].includes(operation);
   const compatibleAudio = video.extension === 'webm' ? ['opus', 'vorbis'] : ['aac', 'mp3'];
   if (videoOperation && !compatibleAudio.includes(audio.key)) {
     throw new MediaProcessorError(
@@ -213,6 +219,7 @@ function operationArgs({
         ...rangeAfterInput,
         '-map', '0:v:0', '-map', audioInputPath ? '1:a:0?' : '0:a:0?',
         ...videoEncoding,
+        ...(preserveClipTimeline ? ['-vsync', '0', '-enc_time_base:v', '1:1000'] : []),
         ...audioEncoding,
         ...containerFinish,
         outputPath,
@@ -224,6 +231,19 @@ function operationArgs({
         ...rangeAfterInput,
         '-vn', ...audioEncoding,
         ...containerFinish,
+        outputPath,
+      ];
+    case EXPORT_OPERATIONS.PREPARE_TRANSCRIPTION_AUDIO:
+      return [
+        ...rangeBeforeInput,
+        '-i', audioInputPath || inputPath,
+        ...rangeAfterInput,
+        '-map', '0:a:0', '-vn',
+        // Audio may legitimately begin after the clip origin. Fill that gap
+        // instead of moving the first spoken sample to time zero.
+        '-af', 'aresample=async=1:first_pts=0',
+        '-ac', '1', '-ar', '16000',
+        '-c:a', 'libmp3lame', '-b:a', '48k',
         outputPath,
       ];
     case 'audio-mp3':
@@ -251,14 +271,21 @@ function operationArgs({
         '-vn', '-c:a', 'libopus', '-b:a', '128k',
         outputPath,
       ];
-    case 'burn-subtitles':
+    case EXPORT_OPERATIONS.BURN_SUBTITLES:
       return [
         ...rangeBeforeInput,
         '-i', inputPath,
+        ...(audioInputPath ? [...rangeBeforeInput, '-i', audioInputPath] : []),
         ...rangeAfterInput,
-        '-map', '0:v:0', '-map', '0:a:0?',
-        '-vf', `subtitles=${subtitlePath}:fontsdir=${fontsDir}:force_style='FontName=Noto Sans'`,
+        '-map', '0:v:0', '-map', audioInputPath ? '1:a:0?' : '0:a:0?',
+        // Accurate input seeking gives both streams the same clip origin. Do
+        // not subtract start again or independently reset each stream's PTS:
+        // that would shift libass cues or discard a legitimate A/V offset.
+        '-vf', `subtitles=filename=${subtitlePath}:fontsdir=${fontsDir}${subtitleFormat === 'srt' ? ":force_style='FontName=Noto Sans'" : ''}`,
         ...videoEncoding,
+        // Keep the real frame offset within the requested clip. Default CFR
+        // timestamp rounding can shift both the first frame and ASS events.
+        '-vsync', '0', '-enc_time_base:v', '1:1000',
         ...audioEncoding,
         ...containerFinish,
         outputPath,
@@ -423,6 +450,9 @@ export class MediaProcessor extends EventTarget {
       mode = 'auto',
       requestedFormat = '',
       subtitleText = '',
+      subtitleASS = '',
+      preserveClipTimeline = false,
+      maxOutputBytes = MAX_TRANSCRIPTION_AUDIO_BYTES,
       videoThreads = DEFAULT_VIDEO_ENCODER_THREADS,
       videoCodec = 'h264',
       audioCodec = 'aac',
@@ -440,12 +470,13 @@ export class MediaProcessor extends EventTarget {
     if (audioInput !== null && !(audioInput instanceof Blob)) {
       throw new MediaProcessorError('invalid_input', 'La pista de audio adicional no es válida.');
     }
-    const totalInputBytes = input.size + (audioInput?.size || 0);
+    const transcriptionAudio = operation === EXPORT_OPERATIONS.PREPARE_TRANSCRIPTION_AUDIO;
+    const totalInputBytes = transcriptionAudio && audioInput ? audioInput.size : input.size + (audioInput?.size || 0);
     if (input.size <= 0 || (audioInput && audioInput.size <= 0) || totalInputBytes > MAX_INPUT_BYTES) {
       throw new MediaProcessorError('input_too_large', 'El procesamiento en navegador admite archivos de hasta 2 GB.');
     }
     const inputCompatibility = evaluateClientMediaInput({
-      videoCodec: inputVideoCodec,
+      videoCodec: transcriptionAudio ? 'none' : inputVideoCodec,
       audioCodec: inputAudioCodec,
       container: inputContainer || extensionOf(input.name),
     });
@@ -472,6 +503,10 @@ export class MediaProcessor extends EventTarget {
     const selectedDuration = operation === PREVIEW_MUX_OPERATION
       ? totalDuration
       : end - start;
+    const audioOutputLimit = Math.min(MAX_TRANSCRIPTION_AUDIO_BYTES, Math.max(1, seconds(maxOutputBytes, MAX_TRANSCRIPTION_AUDIO_BYTES)));
+    if (transcriptionAudio && selectedDuration * 6000 + 4096 > audioOutputLimit) {
+      throw new MediaProcessorError('transcription_audio_too_large', 'El audio del fragmento supera el límite de transcripción. Selecciona un rango más corto.');
+    }
     const output = outputDetails(operation, input, requestedFormat, videoCodec, audioCodec);
     const outputName = `${safeStem(input.name)}-mediaflow.${output.extension}`;
     const mountPoint = '/mediaflow-input';
@@ -481,14 +516,17 @@ export class MediaProcessor extends EventTarget {
     const audioInputName = audioInput ? `audio.${extensionOf(audioInput.name, 'm4a')}` : '';
     const audioInputPath = audioInput ? `${mountPoint}/${audioInputName}` : '';
     const outputPath = `/mediaflow-output.${output.extension}`;
-    const subtitlePath = `${mountPoint}/subtitles.srt`;
-    const usesVideoEncoder = [EXPORT_OPERATIONS.EXACT_CUT, 'h264-sample', EXPORT_OPERATIONS.VIDEO_TRANSCODE, 'burn-subtitles'].includes(operation);
-    const usesAudioEncoder = usesVideoEncoder || [EXPORT_OPERATIONS.AUDIO_CONVERT, 'audio-mp3', 'audio-m4a', 'audio-opus'].includes(operation);
-    const selectedVideoCodec = usesVideoEncoder ? codecConfig(VIDEO_CODECS, videoCodec, 'h264', 'vídeo').key : null;
+    const subtitleFormat = String(subtitleASS).trim() ? 'ass' : 'srt';
+    const subtitlePath = `${mountPoint}/subtitles.${subtitleFormat}`;
+    const usesVideoEncoder = [EXPORT_OPERATIONS.EXACT_CUT, 'h264-sample', EXPORT_OPERATIONS.VIDEO_TRANSCODE, EXPORT_OPERATIONS.BURN_SUBTITLES].includes(operation);
+    const usesAudioEncoder = usesVideoEncoder || [EXPORT_OPERATIONS.AUDIO_CONVERT, EXPORT_OPERATIONS.PREPARE_TRANSCRIPTION_AUDIO, 'audio-mp3', 'audio-m4a', 'audio-opus'].includes(operation);
+    const selectedVideoCodec = usesVideoEncoder ? codecConfig(VIDEO_CODECS, operation === EXPORT_OPERATIONS.BURN_SUBTITLES ? 'h264' : videoCodec, 'h264', 'vídeo').key : null;
     const fixedAudioCodec = {
       'audio-mp3': 'mp3',
       'audio-m4a': 'aac',
       'audio-opus': 'opus',
+      [EXPORT_OPERATIONS.PREPARE_TRANSCRIPTION_AUDIO]: 'mp3',
+      [EXPORT_OPERATIONS.BURN_SUBTITLES]: 'aac',
     }[operation];
     const selectedAudioCodec = usesAudioEncoder
       ? codecConfig(AUDIO_CODECS, fixedAudioCodec || audioCodec, operation === EXPORT_OPERATIONS.AUDIO_CONVERT ? 'mp3' : 'aac', 'audio').key
@@ -559,15 +597,19 @@ export class MediaProcessor extends EventTarget {
       onStatus?.({ phase: 'preparing', message: 'Montando el archivo sin copiarlo al servidor…' });
       const prepareStartedAt = performance.now();
       await this.ffmpeg.createDir(mountPoint).catch(() => {});
-      const blobs = [{ name: inputName, data: input }];
+      const blobs = transcriptionAudio && audioInput ? [] : [{ name: inputName, data: input }];
       if (audioInput) blobs.push({ name: audioInputName, data: audioInput });
-      if (operation === 'burn-subtitles') {
-        if (!String(subtitleText).trim()) {
-          throw new MediaProcessorError('missing_subtitles', 'Añade un SRT para probar el quemado de subtítulos.');
+      if (operation === EXPORT_OPERATIONS.BURN_SUBTITLES) {
+        const content = subtitleFormat === 'ass' ? String(subtitleASS) : String(subtitleText);
+        if (!content.trim()) {
+          throw new MediaProcessorError('missing_subtitles', 'Selecciona los subtítulos que quieres quemar.');
+        }
+        if (subtitleFormat === 'ass' && (!content.includes('[Script Info]') || !content.includes('[Events]'))) {
+          throw new MediaProcessorError('invalid_subtitle_render_plan', 'El plan de subtítulos no es un ASS válido.');
         }
         const fontResponse = await fetch(FONT_URL, { signal: this.abortController.signal });
         if (!fontResponse.ok) throw new MediaProcessorError('font_failed', 'No se pudo cargar la fuente de subtítulos.');
-        blobs.push({ name: 'subtitles.srt', data: new Blob([subtitleText], { type: 'application/x-subrip' }) });
+        blobs.push({ name: `subtitles.${subtitleFormat}`, data: new Blob([content], { type: subtitleFormat === 'ass' ? 'text/x-ssa' : 'application/x-subrip' }) });
         await this.ffmpeg.createDir(fontMountPoint).catch(() => {});
         await this.ffmpeg.mount('WORKERFS', {
           blobs: [{ name: 'NotoSans.ttf', data: await fontResponse.blob() }],
@@ -579,7 +621,7 @@ export class MediaProcessor extends EventTarget {
       await this.ffmpeg.deleteFile(outputPath).catch(() => {});
       metrics.prepareMs = performance.now() - prepareStartedAt;
 
-      const args = operationArgs({
+      const args = buildMediaOperationArgs({
         operation,
         inputPath,
         audioInputPath,
@@ -587,6 +629,8 @@ export class MediaProcessor extends EventTarget {
         start,
         end,
         subtitlePath,
+        subtitleFormat,
+        preserveClipTimeline,
         fontsDir: fontMountPoint,
         videoThreads: metrics.videoThreads || encoderThreads,
         videoCodec: selectedVideoCodec || videoCodec,
@@ -608,6 +652,9 @@ export class MediaProcessor extends EventTarget {
       const outputReadStartedAt = performance.now();
       const bytes = await this.ffmpeg.readFile(outputPath, 'binary', { signal: this.abortController.signal });
       metrics.outputReadMs = performance.now() - outputReadStartedAt;
+      if (transcriptionAudio && bytes.byteLength > audioOutputLimit) {
+        throw new MediaProcessorError('transcription_audio_too_large', 'El audio preparado supera el límite de transcripción. Selecciona un rango más corto.');
+      }
       onStatus?.({ phase: 'creating-blob', message: 'Preparando la descarga en el navegador…' });
       const blobStartedAt = performance.now();
       const blob = new Blob([bytes], { type: output.mimeType });

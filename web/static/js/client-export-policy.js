@@ -5,6 +5,7 @@ import {
 import {
   EXPORT_OPERATIONS,
   EXPORT_PRECISIONS,
+  normalizeSubtitleSelection,
 } from './export-contract.js';
 
 const MIB = 1024 ** 2;
@@ -129,6 +130,7 @@ export function formatEstimateDuration(seconds) {
 
 export function createClientExportPlan(options = {}) {
   const mediaType = options.mediaType === 'audio' ? 'audio' : 'video';
+  const subtitles = normalizeSubtitleSelection(options.subtitles);
   const requestedPrecision = options.precision === EXPORT_PRECISIONS.PRECISE
     ? EXPORT_PRECISIONS.PRECISE
     : EXPORT_PRECISIONS.FAST;
@@ -153,7 +155,23 @@ export function createClientExportPlan(options = {}) {
   let forcedPrecise = false;
   let warning = '';
 
-  if (mediaType === 'audio') {
+  const sidecarNeedsPrecise = subtitles.delivery === 'sidecar' && mediaType === 'video'
+    && (totalDuration <= 0 || Math.round(selectedDuration * 1000) !== Math.round(totalDuration * 1000));
+  if (subtitles.delivery === 'burn' && mediaType === 'video') {
+    operation = EXPORT_OPERATIONS.BURN_SUBTITLES;
+    category = 'video';
+    precision = EXPORT_PRECISIONS.PRECISE;
+    fastAvailable = false;
+    forcedPrecise = requestedPrecision !== EXPORT_PRECISIONS.PRECISE;
+    warning = 'El quemado de subtítulos recodifica a MP4 H.264/AAC para mantener la sincronía del fragmento.';
+  } else if (sidecarNeedsPrecise) {
+    operation = sourceIsCompatibleMP4 ? EXPORT_OPERATIONS.EXACT_CUT : EXPORT_OPERATIONS.VIDEO_TRANSCODE;
+    category = 'video';
+    precision = EXPORT_PRECISIONS.PRECISE;
+    fastAvailable = false;
+    forcedPrecise = requestedPrecision !== EXPORT_PRECISIONS.PRECISE;
+    warning = 'Los subtítulos del fragmento requieren un corte preciso a MP4 H.264/AAC para mantener la sincronía.';
+  } else if (mediaType === 'audio') {
     precision = EXPORT_PRECISIONS.FAST;
     // Stream copy can only end on encoded packet boundaries. Decode and encode
     // audio even when preserving its format so millisecond cuts remain exact.
@@ -192,6 +210,9 @@ export function createClientExportPlan(options = {}) {
   const memoryBytes = estimateMemoryBytes(category, inputBytes, outputBytes);
   const limit = profile.limits[category];
   const reasons = [];
+  if (mediaType === 'audio' && subtitles.delivery === 'burn') {
+    reasons.push('Los subtítulos solo se pueden quemar en vídeo. Descárgalos como SRT junto al audio.');
+  }
   if (inputVideoCodec === 'av1') reasons.push('Este núcleo no puede decodificar vídeo AV1.');
   if (inputBytes > 0 && inputBytes > limit.maxInputBytes) {
     reasons.push(`El origen supera el límite recomendado de ${formatEstimateBytes(limit.maxInputBytes)} para esta operación.`);
@@ -214,12 +235,14 @@ export function createClientExportPlan(options = {}) {
 
   return {
     mediaType,
+    subtitles,
     operation,
     category,
     precision,
     requestedPrecision,
     fastAvailable,
     forcedPrecise,
+    preserveClipTimeline: subtitles.delivery !== 'none' && category === 'video',
     requestedFormat: mediaType === 'video' && category === 'video' ? 'mp4' : targetFormat,
     videoCodec: 'h264',
     audioCodec: mediaType === 'audio' ? targetAudioCodec : 'aac',

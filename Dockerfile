@@ -68,7 +68,11 @@ COPY --chown=10001:10001 web /app/web
 # Usuario no root
 RUN groupadd --system --gid 10001 appuser \
  && useradd --system --no-create-home --uid 10001 --gid 10001 appuser \
- && chown 10001:10001 /app/mediaflow
+ && chown 10001:10001 /app/mediaflow \
+ && mkdir -p /tmp/mediaflow-cache \
+ && chown 10001:10001 /tmp/mediaflow-cache
+# Fontconfig necesita una caché escribible al ejecutar libass sin root.
+ENV XDG_CACHE_HOME=/tmp/mediaflow-cache
 USER appuser
 
 EXPOSE 8080

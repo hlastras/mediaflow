@@ -63,3 +63,34 @@ func TestRuntimeConfigRejectsArtifactLimitAboveQuota(t *testing.T) {
 		t.Fatal("expected inconsistent staging limits to fail")
 	}
 }
+
+func TestRuntimeConfigLoadsSubtitleSettingsWithFakeCredentials(t *testing.T) {
+	t.Setenv("GROQ_API_KEY", "fake-groq-key")
+	t.Setenv("OPENROUTER_API_KEY", "fake-openrouter-key")
+	t.Setenv("MEDIAFLOW_GROQ_TRANSCRIPTION_MODEL", "whisper-large-v3")
+	t.Setenv("MEDIAFLOW_OPENROUTER_TRANSCRIPTION_MODEL", "elevenlabs/scribe-v2-medical")
+	t.Setenv("MEDIAFLOW_OPENROUTER_TRANSLATION_MODEL", "operator/model")
+	t.Setenv("MEDIAFLOW_SUBTITLE_MAX_AUDIO_BYTES", "16000000")
+	t.Setenv("MEDIAFLOW_SUBTITLE_MAX_JOBS", "3")
+	t.Setenv("MEDIAFLOW_SUBTITLE_REQUEST_TIMEOUT", "45s")
+	t.Setenv("MEDIAFLOW_SUBTITLE_TRANSLATION_MAX_OUTPUT_TOKENS", "16384")
+	config, err := LoadRuntimeConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.GroqAPIKey != "fake-groq-key" || config.OpenRouterAPIKey != "fake-openrouter-key" || config.GroqTranscriptionModel != "whisper-large-v3" || config.OpenRouterTranscriptionModel != "elevenlabs/scribe-v2-medical" || config.OpenRouterTranslationModel != "operator/model" || config.SubtitleMaxAudioBytes != 16000000 || config.SubtitleMaxJobs != 3 || config.SubtitleRequestTimeout != 45*time.Second || config.SubtitleTranslationMaxOutputTokens != 16384 {
+		t.Fatal("subtitle settings not loaded")
+	}
+}
+func TestRuntimeConfigRejectsInvalidSubtitleSettings(t *testing.T) {
+	for name, value := range map[string]string{"MEDIAFLOW_SUBTITLE_MAX_AUDIO_BYTES": "25000000", "MEDIAFLOW_SUBTITLE_MAX_JOBS": "0", "MEDIAFLOW_SUBTITLE_REQUEST_TIMEOUT": "-1s", "MEDIAFLOW_SUBTITLE_TRANSLATION_MAX_OUTPUT_TOKENS": "bad"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("GROQ_API_KEY", "")
+			t.Setenv("OPENROUTER_API_KEY", "")
+			t.Setenv(name, value)
+			if _, err := LoadRuntimeConfigFromEnv(); err == nil {
+				t.Fatal("invalid subtitle setting accepted")
+			}
+		})
+	}
+}

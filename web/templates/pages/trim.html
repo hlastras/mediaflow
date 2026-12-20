@@ -5,6 +5,7 @@
   data-audio="{{ .IsAudio }}"
   data-media-url="{{ .MediaURL }}"
   data-client-local="{{ .ClientLocal }}"
+  data-subtitle-source-ref="{{ .SubtitleSourceRef }}"
   {{ with .RemoteSource }}data-remote-source-id="{{ .ID }}"
   data-remote-job-id="{{ with $.RemoteJob }}{{ .ID }}{{ end }}"
   data-remote-artifact-id="{{ with $.RemoteJob }}{{ .ArtifactID }}{{ end }}"
@@ -71,7 +72,7 @@
         </div>
       {{ end }}
       <button class="btn secondary subtitle-toggle" id="subtitleToggle" type="button" aria-expanded="false" aria-controls="subtitlePanel">
-        <span class="cc-icon">CC</span> Subtítulos <span class="todo-dot" aria-label="Pendiente"></span>
+        <span class="cc-icon">CC</span> Subtítulos
       </button>
     </div>
   </div>
@@ -85,6 +86,8 @@
           {{ else }}
             <video id="trimPlayer" preload="metadata"{{ if .MediaURL }} src="{{ .MediaURL }}"{{ end }} playsinline></video>
           {{ end }}
+          <div class="subtitle-overlay subtitle-overlay-top is-hidden" id="subtitleOverlayTop" aria-hidden="true"></div>
+          <div class="subtitle-overlay subtitle-overlay-bottom is-hidden" id="subtitleOverlayBottom" aria-hidden="true"></div>
           <div class="waveform-view{{ if not .IsAudio }} is-hidden{{ end }}" id="waveformView">
             <canvas id="waveCanvas"></canvas>
             <div id="playhead" class="playhead"></div>
@@ -187,24 +190,50 @@
         <h2>Subtítulos</h2>
         <button class="icon-btn" id="closeSubtitlePanel" type="button" aria-label="Cerrar panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
       </div>
-      <div class="todo-callout">
-        <span class="todo-chip">Pendiente de backend</span>
-        <p>No existe un endpoint para transcribir, traducir o devolver WebVTT. Los controles reflejan el diseño, pero están desactivados hasta disponer de esos datos.</p>
+      <div class="todo-callout is-hidden" id="subtitleUnavailable">
+        <span class="todo-chip" id="subtitleUnavailableTitle">Proveedor no configurado</span>
+        <p>Configura las claves y modelos de transcripción para generar subtítulos.</p>
       </div>
-      <fieldset disabled>
-        <legend>Idioma de los subtítulos</legend>
-        <label class="radio-line"><input type="radio" checked /> <span>Idioma original</span></label>
-        <label class="radio-line"><input type="radio" /> <span>Traducir a</span></label>
-        <select aria-label="Idioma de traducción"><option>Español</option><option>English</option><option>Français</option><option>Deutsch</option><option>Português</option><option>Italiano</option></select>
-        <p class="panel-help">Se generarían con IA sobre el fragmento seleccionado.</p>
-        <button class="btn primary full-width" type="button" disabled>Generar subtítulos</button>
+      <fieldset class="subtitle-generation">
+        <legend>Generar desde el audio</legend>
+        <label class="subtitle-field" for="subtitleProvider">Proveedor<select id="subtitleProvider" disabled><option>Consultando servicios…</option></select></label>
+        <label class="radio-line"><input type="checkbox" id="subtitleDiarization" disabled /> <span>Distinguir hablantes</span></label>
+        <p class="panel-help">La diarización requiere OpenRouter con ElevenLabs. El idioma original se detecta automáticamente.</p>
+        <p class="panel-help">Al generar, el audio del fragmento se envía al proveedor elegido a través de MediaFlow.</p>
+        <button class="btn primary full-width" id="subtitleGenerate" type="button" disabled>Generar subtítulos</button>
       </fieldset>
+      <p class="subtitle-status panel-help" id="subtitleStatus" role="status" aria-live="polite">Consultando servicios de subtítulos…</p>
+      <button class="btn secondary full-width is-hidden" id="subtitleCancel" type="button">Cancelar generación</button>
+      <section class="subtitle-results is-hidden" id="subtitleResults" aria-label="Subtítulos generados">
+        <strong id="subtitleOriginalMeta"></strong>
+        <p class="panel-help" id="subtitleTranslatedMeta"></p>
+        <div class="subtitle-downloads"><button class="btn secondary" id="subtitleDownloadOriginal" type="button">SRT original</button><button class="btn secondary is-hidden" id="subtitleDownloadTranslated" type="button">SRT traducido</button></div>
+        <fieldset>
+          <legend>Traducir</legend>
+          <label class="subtitle-field" for="subtitleTargetLanguage">Idioma de destino<select id="subtitleTargetLanguage" disabled><option value="es">Español</option></select></label>
+          <p class="panel-help" id="subtitleTranslationHelp">Consultando traducción…</p>
+          <button class="btn secondary full-width" id="subtitleTranslate" type="button" disabled>Traducir subtítulos</button>
+        </fieldset>
+        <fieldset>
+          <legend>Previsualización y descarga</legend>
+          <label class="subtitle-field" for="subtitleTrackChoice">Pistas<select id="subtitleTrackChoice"><option value="original">Original</option><option value="translated">Traducción</option><option value="both">Original y traducción</option></select></label>
+          <label class="subtitle-field" for="subtitleOriginalPosition">Posición del original<select id="subtitleOriginalPosition"><option value="bottom">Abajo · traducción arriba</option><option value="top">Arriba · traducción abajo</option></select></label>
+          <label class="radio-line"><input type="checkbox" id="subtitleSpeakerLabels" /> <span>Mostrar etiquetas de hablantes</span></label>
+          <div class="subtitle-speaker-names is-hidden" id="subtitleSpeakerNames" role="group" aria-label="Nombres de los hablantes" aria-hidden="true">
+            <p class="panel-help">Asigna un nombre a cada hablante. Deja el campo vacío para usar «Hablante 1», «Hablante 2»…</p>
+            <div id="subtitleSpeakerNameFields"></div>
+          </div>
+          <label class="subtitle-field" for="subtitleDelivery">Entrega<select id="subtitleDelivery"><option value="none">Sin subtítulos</option><option value="sidecar">Medio y SRT separados (ZIP)</option><option value="burn">Quemados en el vídeo</option></select></label>
+          <p class="panel-help">La posición se aplica al vídeo quemado. Los SRT separados dependen de tu reproductor.</p>
+        </fieldset>
+        <button class="btn ghost full-width" id="subtitleDelete" type="button">Eliminar subtítulos</button>
+      </section>
     </aside>
   </div>
 
   <footer class="workspace-footer">
     <div class="cut-summary mono" id="cutSummary">Corte: medio completo</div>
-    <div class="footer-todo"><span class="todo-chip">Sin subtítulos</span></div>
+    <div class="footer-todo"><span class="todo-chip" id="subtitleSummary">Sin subtítulos</span></div>
     <button class="btn primary large" id="finishFromTrimBtn" type="button"{{ if not (or .MediaURL .ClientLocal) }} disabled{{ end }}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
       Exportar

@@ -142,3 +142,33 @@ test('las reglas de capacidad bloquean una recodificación excesiva para un disp
   assert.equal(plan.blocked, true);
   assert.ok(plan.reasons.length >= 2);
 });
+
+const subtitleTracks = [{ subtitleId: 'sub_original', revision: 1, position: 'bottom' }];
+
+test('quemar uno o dos idiomas requiere recodificación MP4 y respeta el presupuesto de vídeo', () => {
+  const base = { mediaType: 'video', inputVideoCodec: 'h264', inputAudioCodec: 'aac', inputContainer: 'mp4', targetFormat: 'original', precision: 'fast', inputBytes: 60 * 1024 ** 2, duration: 180, selectedDuration: 30, capabilities: capable };
+  const plan = createClientExportPlan({ ...base, subtitles: { delivery: 'burn', tracks: [...subtitleTracks, { subtitleId: 'sub_translation', revision: 1, position: 'top' }] } });
+  assert.equal(plan.operation, 'burn-subtitles');
+  assert.equal(plan.category, 'video');
+  assert.equal(plan.precision, 'precise');
+  assert.equal(plan.fastAvailable, false);
+  assert.equal(plan.requestedFormat, 'mp4');
+  assert.equal(plan.videoThreads, 3);
+  const tooLarge = createClientExportPlan({ ...base, inputBytes: 2 * 1024 ** 3, subtitles: { delivery: 'burn', tracks: subtitleTracks } });
+  assert.equal(tooLarge.blocked, true);
+});
+
+test('SRT separado permite copia del medio completo y exige precisión en un fragmento', () => {
+  const base = { mediaType: 'video', inputVideoCodec: 'h264', inputAudioCodec: 'aac', inputContainer: 'mp4', targetFormat: 'original', precision: 'fast', duration: 60, capabilities: capable, subtitles: { delivery: 'sidecar', tracks: subtitleTracks } };
+  assert.equal(createClientExportPlan({ ...base, selectedDuration: 60 }).operation, 'fast-cut');
+  const clip = createClientExportPlan({ ...base, selectedDuration: 30 });
+  assert.equal(clip.operation, 'exact-cut');
+  assert.equal(clip.precision, 'precise');
+  assert.equal(clip.fastAvailable, false);
+});
+
+test('audio puede descargar un SRT separado, pero no quemarlo', () => {
+  const base = { mediaType: 'audio', inputAudioCodec: 'mp3', inputContainer: 'mp3', duration: 60, capabilities: capable };
+  assert.equal(createClientExportPlan({ ...base, subtitles: { delivery: 'sidecar', tracks: subtitleTracks } }).blocked, false);
+  assert.equal(createClientExportPlan({ ...base, subtitles: { delivery: 'burn', tracks: subtitleTracks } }).blocked, true);
+});
