@@ -46,9 +46,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # yt-dlp standalone, fijado y verificado por arquitectura.
 ARG TARGETARCH
-ARG YT_DLP_VERSION=2026.08.19
-ARG YT_DLP_SHA256_AMD64=58162f9bfdc27458ea47bfcb311cf47028f17d8154a8bf7d689861d46399230a
-ARG YT_DLP_SHA256_ARM64=b16e4dab368a816cd05d477d698a605a6ae87ccee1c8ffd38fa21d7254141fcc
+ARG YT_DLP_VERSION=2026.12.12
+ARG YT_DLP_SHA256_AMD64=57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a
+ARG YT_DLP_SHA256_ARM64=13bfe554bc33a4c476a57f95484ddc3003a67d57381002ce2193005b84cbb81a
 RUN set -eux; \
     case "$TARGETARCH" in \
       amd64)  YT_ASSET="yt-dlp_linux";         YT_SHA256="$YT_DLP_SHA256_AMD64" ;; \
