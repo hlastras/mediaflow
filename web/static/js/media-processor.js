@@ -16,7 +16,7 @@ const FONT_URL = '/static/vendor/fonts/notosans/NotoSans-Variable.ttf';
 const MAX_INPUT_BYTES = 2 * 1024 * 1024 * 1024;
 const LOAD_TIMEOUT_MS = 120000;
 const DEFAULT_VIDEO_ENCODER_THREADS = 3;
-const MAX_VIDEO_ENCODER_THREADS = 16;
+const MAX_VIDEO_ENCODER_THREADS = 3;
 const PREVIEW_MUX_OPERATION = 'preview-mux';
 
 const MIME_TYPES = {
@@ -458,6 +458,9 @@ export class MediaProcessor extends EventTarget {
     if (this.cleanupPromise) {
       onStatus?.({ phase: 'waiting-cleanup', message: 'Terminando la limpieza de la prueba anterior…' });
       await this.cleanupPromise;
+    }
+    if (this.abortController) {
+      throw new MediaProcessorError('busy', 'Ya hay una operación multimedia en curso.');
     }
 
     const totalDuration = seconds(options.duration, 0);

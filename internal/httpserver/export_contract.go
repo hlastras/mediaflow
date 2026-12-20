@@ -3,6 +3,7 @@ package httpserver
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -72,7 +73,7 @@ func parseTrimExportRequest(values map[string][]string) (trimExportRequest, erro
 	}
 	start, startErr := strconv.ParseFloat(startText, 64)
 	end, endErr := strconv.ParseFloat(endText, 64)
-	if startErr != nil || endErr != nil || start < 0 || end <= start {
+	if startErr != nil || endErr != nil || math.IsNaN(start) || math.IsNaN(end) || math.IsInf(start, 0) || math.IsInf(end, 0) || start < 0 || end <= start {
 		return trimExportRequest{}, newExportRequestError("invalid_range", "El rango de corte no es válido.")
 	}
 

@@ -199,6 +199,7 @@
   }
 
   function closeModal() {
+    if ($('#exportModal')?.classList.contains('is-processing')) return;
     const backdrop = $('#modalBackdrop');
     if (!backdrop) return;
     backdrop.classList.add('is-hidden');
@@ -1078,6 +1079,7 @@
   }
 
   function populateRemoteTrimExport() {
+    const previousOutput = selectedRemoteTrimOutput();
     const outputs = remoteTrimOutputOptions();
     const audio = state.remoteSource?.editMediaType === 'audio';
     const formatSelect = $('#formatSelect');
@@ -1096,7 +1098,7 @@
       return;
     }
     const trackCount = new Set(outputs.map((output) => output.trackKey).filter((track) => track && track !== 'embedded')).size;
-    const preferred = outputs.find((output) => output.recommended) || outputs[0];
+    const preferred = outputs.find((output) => output.id === previousOutput?.id) || outputs.find((output) => output.recommended) || outputs[0];
     outputs.forEach((output) => {
       const track = trackCount > 1 ? ` · ${output.trackKey}` : '';
       const label = audio
